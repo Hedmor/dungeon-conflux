@@ -126,8 +126,11 @@ body.towers #gift:not([hidden]){top:180px}
 #weather[hidden]{display:none}
 #weather span{white-space:normal;line-height:1.15;text-align:left}
 #weather svg{width:17px;height:17px;flex:none}
+#bag{position:fixed;left:17px;top:96px;z-index:3;padding:6px 9px;min-height:32px;font-size:13px;gap:6px;color:#ffe0a2}
+#bag svg{width:18px;height:18px}#bag b{font-weight:normal;color:#ffe7b0}
 @media(max-width:820px),(max-height:520px){#difficulty{right:6px;top:190px;font-size:11px;padding:5px 8px;min-height:28px}}
 @media(max-width:820px),(max-height:520px){#weather{right:6px;top:224px;font-size:10px;padding:4px 6px;max-width:168px;min-height:26px}#weather svg{width:14px;height:14px}}
+@media(max-width:820px),(max-height:520px){#bag{left:6px;top:80px;padding:4px 6px;min-height:28px;font-size:11px;gap:4px}#bag svg{width:15px;height:15px}}
 @media(max-height:520px){#difficulty{top:115px}}
 @media(max-height:520px){#weather{top:150px}}
 @media(max-width:599px){.towers #dock[data-page="2"] button:last-child{grid-column:span 2;width:100%}}
@@ -135,7 +138,7 @@ body.towers #gift:not([hidden]){top:180px}
 @media(max-height:520px) and (min-width:600px){#gods button{font-size:11px;padding:4px}#gods{bottom:5px}}
 </style></head>
 <body><canvas id="map"></canvas><div id="brand">НАВЬ<small>СОРОК НОЧЕЙ</small></div>
-<header class="panel" id="hud"></header><button id="forecast"></button><div id="settings"></div>
+<header class="panel" id="hud"></header><button id="forecast"></button><button id="bag" title="Инвентарь · I"></button><div id="settings"></div>
 <canvas id="mini" width="188" height="188" title="Перейти к месту на карте"></canvas>
 <button id="boss" hidden title="Перейти к боссу"><span id="bossTitle"></span><span id="bossTrack"><span id="bossHP"></span><span id="phases"></span></span></button><div id="gods" class="panel" hidden></div><button id="difficulty" title="Выбрать сложность"></button><button id="weather" hidden title="Погода и событие ночи"></button><div id="cam"></div><div class="panel" id="dock"></div><div id="modes"></div><div id="choice" class="panel" hidden></div><button id="gift" hidden>Дар предков</button><div id="time"></div><button id="start"></button>
 <div class="panel" id="popup" hidden></div><div id="toast"></div><div id="tip"></div><div id="loading">НАВЬ</div>
@@ -261,6 +264,102 @@ function musicTick(s,ui,voice){
  el.play().catch(()=>{})
 }
 
+// Loot dropped by ordinary enemies and bosses. Quality is visible by colour on the map;
+// names and exact affixes are read in the inventory.
+const ITEM_SLOTS=2
+const ITEM_QUALITIES=[
+ {name:'Обычный',color:'#d8d8d8',affixes:1,mult:1,weight:.69,bossWeight:.15,sell:4,dropSound:'inventory/inventory_leather'},
+ {name:'Магический',color:'#6f9bff',affixes:2,mult:1.35,weight:.23,bossWeight:.35,sell:9,dropSound:'inventory/inventory_gem'},
+ {name:'Редкий',color:'#ffe066',affixes:2,mult:1.8,weight:.065,bossWeight:.30,sell:18,dropSound:'inventory/inventory_metal'},
+ {name:'Уникальный',color:'#ff9f43',affixes:3,mult:2.4,weight:.013,bossWeight:.16,sell:35,dropSound:'inventory/inventory_heavy'},
+ {name:'Легендарный',color:'#63e36d',affixes:3,mult:3.1,weight:.002,bossWeight:.04,sell:70,dropSound:'inventory/inventory_coins'}
+]
+const ITEM_STATS={
+ dmg:{label:'Урон',base:[4,8],kind:'pct',name:'ярости'},
+ speed:{label:'Скорость атаки',base:[3,6],kind:'pct',name:'скорости'},
+ range:{label:'Дальность',base:[.15,.3],kind:'flat',name:'дали'},
+ crit:{label:'Шанс крита',base:[1.2,2.2],kind:'pct',name:'меткости'},
+ gold:{label:'Серебро',base:[8,16],kind:'pct',name:'злата'}
+}
+const ITEM_STAT_KEYS=Object.keys(ITEM_STATS)
+const ITEM_BASES=['Оберег','Клинок','Печать','Лунница','Серп','Гребень','Кольцо','Осколок','Сосуд','Венец','Талисман','Корень']
+const ITEM_SUFFIX=['','',' Нави',' древних',' Велеса']
+const ITEM_DROP_CHANCE=.0005
+function itemColor(item){return ITEM_QUALITIES[item?.q]?.color||'#d8d8d8'}
+function itemQuality(item){return ITEM_QUALITIES[item?.q]?.name||'Обычный'}
+function itemText(item){
+ if(!item)return ''
+ return ITEM_STAT_KEYS.filter(k=>item.stats[k]!=null).map(k=>{
+  let s=item.stats[k],d=ITEM_STATS[k]
+  return d.label+' +'+s.toFixed(d.kind==='flat'?2:1)+(d.kind==='flat'?' кл.':'%')
+ }).join(' · ')
+}
+function gearStat(g,key){
+ let v=0
+ if(g?.items)for(let it of g.items)v+=it.stats?.[key]||0
+ return v
+}
+function itemStats(g){
+ let out={dmg:0,speed:0,range:0,crit:0,gold:0}
+ if(g?.items)for(let it of g.items)for(let k of ITEM_STAT_KEYS)out[k]+=it.stats?.[k]||0
+ return out
+}
+function rollItemQuality(boss=false){
+ let r=random(S),sum=0
+ for(let i=0;i<ITEM_QUALITIES.length;i++){
+  sum+=boss?ITEM_QUALITIES[i].bossWeight:ITEM_QUALITIES[i].weight
+  if(r<sum)return i
+ }
+ return 0
+}
+function makeItem(q,boss=false){
+ let def=ITEM_QUALITIES[q]||ITEM_QUALITIES[0]
+ let keys=[...ITEM_STAT_KEYS]
+ for(let i=keys.length-1;i>0;i--){let j=Math.floor(random(S)*(i+1));[keys[i],keys[j]]=[keys[j],keys[i]]}
+ keys=keys.slice(0,Math.min(def.affixes,keys.length))
+ let stats={}
+ for(let k of keys){
+  let d=ITEM_STATS[k],v=(d.base[0]+(d.base[1]-d.base[0])*random(S))*def.mult
+  stats[k]=d.kind==='flat'?Math.round(v*100)/100:Math.round(v*10)/10
+ }
+ let base=ITEM_BASES[Math.floor(random(S)*ITEM_BASES.length)]
+ let name=base+' '+ITEM_STATS[keys[0]].name+ITEM_SUFFIX[q]
+ return {id:S.itemSeq=(S.itemSeq||0)+1,q,stats,name}
+}
+function lootChance(e){
+ let c=ITEM_DROP_CHANCE
+ if(e.trait==='loot')c*=4
+ if(e.role)c*=2
+ if(w.type==='Champion')c*=2.5
+ if(w.type==='Bonus')c*=1.5
+ if(hasMod('wealthy'))c*=1.5
+ return c
+}
+function addLoot(item,x,y){
+ (S.inv??=[]).push(item)
+ let q=ITEM_QUALITIES[item.q]
+ fx.push({kind:'loot',x,y,color:q.color,q:item.q,life:3.2,total:3.2})
+ sound(q.dropSound,.4,.95+random(S)*.1,'drop',90)
+}
+function dropLoot(e){
+ if(e.raised)return
+ if(e.boss){
+ let n=1+(w.wave>=20?1:0)
+  for(let i=0;i<n;i++)addLoot(makeItem(rollItemQuality(true),true),e.x+(i-(n-1)/2)*.38,e.y+(i%2)*.3)
+  return
+ }
+ if(random(S)<lootChance(e))addLoot(makeItem(rollItemQuality(false)),e.x,e.y)
+}
+function returnItems(g){
+ if(g?.items?.length){ (S.inv??=[]).push(...g.items); g.items=[] }
+}
+function sellItem(index){
+ if(!day())return
+ let it=S.inv?.[index];if(!it)return
+ let price=ITEM_QUALITIES[it.q]?.sell||1
+ S.inv.splice(index,1);S.gold+=price;save();inventoryMenu()
+}
+
 const oldN=47,N=67,M=(N-1)/2,L=N*N,center=M*N+M,cell=(x,y)=>x<0||y<0||x>=N||y>=N?-1:y*N+x,
  xy=i=>({x:i%N,y:Math.floor(i/N)}),at=p=>cell(Math.round(p.x),Math.round(p.y)),dist=(p,q)=>Math.hypot(p.x-q.x,p.y-q.y),
  neighbors=Array.from({length:L},(_,i)=>[i-N,i+1,i+N,i-1].filter(j=>j>=0&&j<L&&Math.abs(j%N-i%N)<=1))
@@ -280,9 +379,9 @@ const relics=[['Лук Перуна','Две дополнительные дуг
 const names={thrall:'Упыри',swarm:'Навьи',cultist:'Русалки',knight:'Чёрные витязи',marauder:'Волколаки',husk:'Мертвяки',bat:'Ночные духи',brute:'Лешие',spider:'Кикиморы',broodmother:'Лихо',wisp:'Болотницы',gargoyle:'Змеи',golem:'Дивы',inquisitor:'Вий',lich:'Кощей'}
 const skins={thrall:'zombie',swarm:'skeleton_weak',cultist:'skeleton_mage',knight:'skeleton_archer',marauder:'goblin_elite',husk:'skeleton',bat:'wyvern_air',brute:'minotaur',spider:'goblin',broodmother:'antlion',wisp:'ice_ant',gargoyle:'wyvern',golem:'minotaur',inquisitor:'wyvern_fire',lich:'skeleton_mage'}
 const sides=['Север','Восток','Юг','Запад'],bonus=n=>[6,16,26,36].includes(n)
-function fresh(){return {difficulty:1,pressure:0,mapSize:N,wave:1,phase:'prep',rng:314159,gold:212,lives:30,bonusWalls:0,hills:{},board:{},loot:[],kills:0}}
+function fresh(){return {difficulty:1,pressure:0,mapSize:N,wave:1,phase:'prep',rng:314159,gold:212,lives:30,bonusWalls:0,hills:{},board:{},loot:[],inv:[],itemSeq:0,kills:0}}
 let S=fresh(),w,entries,field,units=[],fx=[],bins=Array.from({length:L},()=>[]),tick=0,spawned=0,escaped=0,broken={},paused=false,speed=1
-const HORDE_MULTIPLIER=10,MAX_ACTIVE_ENEMIES=280,REINFORCE_BATCH=20,HORDE_CLEAVE_TARGETS=9,HORDE_DAMAGE_SCALE=.1
+const HORDE_MULTIPLIER=10,MAX_ACTIVE_ENEMIES=280,REINFORCE_BATCH=20,HORDE_CLEAVE_TARGETS=5,HORDE_DAMAGE_SCALE=.1
 const board=()=>Object.values(S.board),walls=()=>30+10*S.wave+S.bonusWalls,pads=()=>2+Math.ceil(.6*S.wave),count=k=>board().filter(b=>k===0?b.k<2:b.k===k).length
 const high=i=>!!S.hills?.[i],hillLimit=()=>5+S.wave,hillCount=()=>Object.keys(S.hills||{}).length
 const wall=i=>S.board[i]?.k<2
@@ -308,7 +407,7 @@ function forecast(){
  weatherSetup()
  w.name=names[w.arch];if(w.type==='Air')w.label='Быстрая'
  w.hp=Math.round(w.hp*(1+.052*(wave-1)+.0038*(wave-1)**2)*(boss?3.7-wave*.032:w.type==='Mass'?1.1:1))
- w.hp=Math.max(1,Math.round(w.hp*pressure()))
+ w.hp=Math.max(1,Math.round(w.hp*(boss?Math.min(pressure(),2):pressure())))
  w.speed*=(w.type==='Mass'?.81:.91)*speedAt()
  if(!boss){
   let baseCount=w.count
@@ -463,14 +562,14 @@ function walk(e){
   sound('steps/step_'+kind+(1+((e.id+tick)%4)),.055,.85+((e.id%5)*.045),'foot',140)
  }
 }
-const range=(g,i)=>Math.max(1.5,Number(high(i))+guards[g.k][4]+g.rank*.24+(g.path===2?1:0)+(nowWeather().range||0))
-function strength(g){return (1+.05*wisdom(0))*guards[g.k][2]*[1,1.8,3.3,5.8][g.rank]*(1+.04*(level(g)-1))*(g.path===1?1.35:1)}
+const range=(g,i)=>Math.max(1.5,Number(high(i))+guards[g.k][4]+g.rank*.24+(g.path===2?1:0)+(nowWeather().range||0)+gearStat(g,'range'))
+function strength(g){return (1+.05*wisdom(0))*guards[g.k][2]*[1,1.8,3.3,5.8][g.rank]*(1+.04*(level(g)-1))*(g.path===1?1.35:1)*(1+gearStat(g,'dmg')/100)}
 function defend(b,all){
  if(b.k===5&&--b.cd<=0){nearby(b,.55,e=>{hit(e,12+S.wave*2);chill(e,20);b.cd=50;burst(b,'#dfba71',.65)});return}
  let g=b.g;if(!g||!tickGuard(b,all))return
  if(g.aim){
  if(--g.wind<=0){
- if(g.aim.hp>0&&!g.aim.out&&dist(g.aim,b)<range(g,b.i)+.5){fire(b,g.aim,all);g.cd=Math.round(guards[g.k][3]*20/(1+.05*wisdom(1))*(g.chilled>tick?1.333:g.haste>tick?.75:1))-4}
+ if(g.aim.hp>0&&!g.aim.out&&dist(g.aim,b)<range(g,b.i)+.5){fire(b,g.aim,all);g.cd=Math.round(guards[g.k][3]*20/(1+.05*wisdom(1))/(1+gearStat(g,'speed')/100)*(g.chilled>tick?1.333:g.haste>tick?.75:1))-4}
  g.aim=null
  }
  return
@@ -728,10 +827,11 @@ function hit(e,n,g,type=attackKinds[g?.k]){
  if(!e.raised){
  if(g?.art===8)g.haste=tick+40
  if(g?.art===11&&!g.healed&&S.lives>0&&S.lives<30){S.lives++;g.healed=true;burst(xy(center),'#aaff99',2)}
- S.gold+=w.reward*(e.trait==='loot'?3:1)*1.22*(hasMod('wealthy')?1.5:1)*(hasMod('veteran')?1.25:1)*(g?.art===4?2:1)*(nowWeather().reward??1)
+  S.gold+=w.reward*(e.trait==='loot'?3:1)*1.22*(hasMod('wealthy')?1.5:1)*(hasMod('veteran')?1.25:1)*(g?.art===4?2:1)*(nowWeather().reward??1)*(1+gearStat(g,'gold')/100)
  if(g)g.xp+=(1+.15*wisdom(2))*w.xp*3*(hasMod('veteran')?1.5:1)
  if(hasMod('frenzy'))nearby(e,2,o=>o.rage=Math.min(.6,(o.rage||0)+.07))
  }
+ dropLoot(e)
  if(e.boss)bossTalk('death')
  let skin=e.skin||skins[w.arch]
  scatter(e,g,skin)
@@ -819,7 +919,7 @@ function fire(b,e,all){
  if(!magic&&hasMod('evasive')&&random(S)<.25)return
  g.shots=(g.shots||0)+1
  if(hasMod('purger')&&random(S)<.22)g.chilled=tick+40
- if(random(S)<(g.unlucky>tick?.075:.1)){
+ if(random(S)<Math.min(.5,(g.unlucky>tick?.075:.1)+gearStat(g,'crit')/100)){
  base*=hasMod('critWeak')?2.6:hasMod('critGuard')?1.7:2
  fx.push({kind:'crit',x:e.x,y:e.y,color:'#ffdb78',total:.5,life:.5})
  }
@@ -1238,6 +1338,17 @@ function draw(){
  if(f.kind==='death'||f.kind==='fall')continue
  let [x,y]=surface(f),p=1-f.life/f.total
  if(f.kind==='impact'){flareHit(f,x,y,p);continue}
+ if(f.kind==='loot'){
+  let fade=Math.min(1,f.life/.55),pulse=.78+.22*Math.sin(clock*9+f.x*5)
+  c.save();c.globalCompositeOperation='lighter';c.globalAlpha=fade
+  let h=(f.q>=3?112:f.q>=2?84:58)*Z
+  let g=c.createLinearGradient(0,y,0,y-h);g.addColorStop(0,f.color+'d9');g.addColorStop(.4,f.color+'55');g.addColorStop(1,f.color+'00')
+  c.fillStyle=g;c.fillRect(x-3*Z,y-h,6*Z,h)
+  oval(x,y,22*Z*pulse,9*Z*pulse,f.color+'44')
+  diamond(x,y-14*Z,5*Z+2*Z*pulse,f.color,'#fff8dc')
+  for(let j=0;j<5;j++){let a=clock*2+j*1.3;oval(x+Math.sin(a)*(12+3*j)*Z,y-(8+j*7)*Z,1.4*Z,1.4*Z,f.color)}
+  c.restore();continue
+ }
  if(f.kind==='wind'||f.kind==='sun'){spellFX(f,x,y,p);continue}
  if(f.kind==='ring'){
  c.save();c.globalAlpha=1-p
@@ -1296,21 +1407,21 @@ function miniMap(){
 }
 
 const difficulties=[
- ['Лёгкая',.68,.86,'У врагов на 32% меньше здоровья и на 14% меньше скорости. Подходит для первого знакомства с Навью.'],
- ['Обычная',1,1,'Базовое здоровье и скорость. Состав отрядов известен до боя.'],
- ['Суровая',1.55,1.12,'Здоровье врагов растёт с ×1,55 в первую ночь до ×2,05 к 21-й, скорость — с +12% до +22%. Заморозки и лечение врагов сильнее на 25%.'],
- ['Динамическая',1,1,'После ночи без потерь здоровье следующих врагов растёт на 5 п. п. Потеря 1–3 ед. здоровья снижает его на 6 п. п., от 4 ед. — на 12. Диапазон от 80 до 160%.']
+ ['Лёгкая',.92,.93,'У врагов на 8% меньше здоровья и на 7% меньше скорости. Подходит для первого знакомства с Навью.'],
+ ['Обычная',1.45,1.05,'Здоровье врагов ×1,45, скорость +5%. Заморозки и лечение обычные.'],
+ ['Суровая',2.3,1.18,'Здоровье врагов растёт с ×2,3 в первую ночь до ×3,05 к 21-й, скорость — с +18% до +29%. Заморозки и лечение врагов сильнее на 40%.'],
+ ['Динамическая',1,1,'Здоровье врагов от ×1,05 до ×2,0 в зависимости от потерь: старт ×1,25. После ночи без потерь оно растёт на 6 п. п. Потеря 1–3 ед. здоровья снижает его на 8 п. п., от 4 ед. — на 15. Скорость врагов +6%.']
 ]
 function difficulty(){return S.difficulty??1}
 function pressure(){return pressureAt()}
 function hardRamp(){return Math.min(1,(S.wave-1)/20)}
-function pressureAt(){let d=difficulty();return d===3?1+(S.pressure||0)/100:d===2?1.55+.5*hardRamp():difficulties[d][1]}
-function speedAt(){let d=difficulty();return d===2?1.12+.10*hardRamp():difficulties[d][2]}
+function pressureAt(){let d=difficulty();return d===3?1.25+(S.pressure||0)/100:d===2?2.3+.75*hardRamp():difficulties[d][1]}
+function speedAt(){let d=difficulty();return d===3?1.06:d===2?1.18+.11*hardRamp():difficulties[d][2]}
 let beforeNight=30
 function adjustPressure(){
  if(difficulty()!==3||bonus(S.wave))return
  const lost=beforeNight-S.lives
- S.pressure=clamp((S.pressure||0)+(lost<=0?5:lost<4?-6:-12),-20,60)
+ S.pressure=clamp((S.pressure||0)+(lost<=0?6:lost<4?-8:-15),-20,75)
 }
 function difficultyMenu(){
  if(!day())return
@@ -1805,7 +1916,7 @@ const weatherDefs=[
  {id:'spirits',name:'Ночь духов',icon:'ghost',tone:'#9effd0',speed:1.05,range:0,reward:1.15,
   desc:'Каждые 8 с духи лечат до пяти раненых врагов на 4% их здоровья. Добыча +15%.'}
 ]
-function weatherHarsh(){return difficulty()===2?1.25:difficulty()===0?.7:difficulty()===3?1.15:1}
+function weatherHarsh(){return difficulty()===2?1.4:difficulty()===0?.7:difficulty()===3?1.2:1}
 function weatherIndex(wave,shift=0){
  if(wave===1)return shift?1:0
  if(wave>=40)return shift?6:8
@@ -1890,7 +2001,7 @@ function weatherDetails(){
  let a=w.weather,b=w.lateWeather
  let s='<p><b>'+a.name+'</b> · '+a.desc+'</p>'
  if(b&&b!==a)s+='<p>Через '+(w.weatherAt/20).toFixed(0)+' с погода переменится: <b>'+b.name+'</b> · '+b.desc+'</p>'
- if(difficulty()===2)s+='<p><small>На суровой сложности заморозки и лечение врагов действуют на 25% сильнее.</small></p>'
+ if(difficulty()===2)s+='<p><small>На суровой сложности заморозки и лечение врагов действуют на 40% сильнее.</small></p>'
  if(difficulty()===0)s+='<p><small>На лёгкой сложности заморозки и лечение врагов действуют на 30% слабее.</small></p>'
  return s
 }
@@ -1988,6 +2099,7 @@ const icons={
  path:'M3 20Q20 21 12 12T21 4M16 1L22 4L17 8',
  pause:'M8 4V20M16 4V20',play:'M6 3L21 12L6 21Z',close:'M5 5L19 19M19 5L5 19',
  minus:'M4 12H20',plus:'M4 12H20M12 4V20'}
+icons.bag='M5 8H19L20 21H4ZM8 8V6A4 4 0 0 1 16 6V8'
 icons.snow='M12 2V22M4 6L20 18M20 6L4 18M9 3L12 6L15 3M9 21L12 18L15 21M3 9L6 12L3 15M21 9L18 12L21 15'
 icons.rain='M7 15C3 15 3 10 6 10C6 6 11 4 14 7C17 5 21 7 20 11C24 12 22 16 18 16ZM8 18L7 22M12 18V22M16 18L15 22'
 icons.storm='M13 2L5 13H11L9 22L19 9H13Z'
@@ -2058,16 +2170,19 @@ function restore(){
  for(let i of Object.keys(s.felled||{}))felled[cell(i%oldN+offset,Math.floor(i/oldN)+offset)]=true
  Object.assign(s,{board,felled,mapSize:N,bonusWalls:2*(s.bonusWalls||0)})
  }
+ s.inv??=[];s.itemSeq??=0
+ for(let b of Object.values(s.board))if(b.g&&!b.g.items)b.g.items=[]
  for(let b of Object.values(s.board))if(b.g?.k===9){
  s.gold+=b.g.paid??92
  if(b.g.art!=null)s.loot.push(b.g.art)
+ if(b.g.items?.length)s.inv.push(...b.g.items)
  delete b.g
  notify('Жрец Даждьбога стал силой игрока. Серебро и реликвия возвращены.')
  }
  S=s;return true}}catch{}
  return false
 }
-function guard(k){return {k,rank:0,xp:0,priority:0,dir:0,cd:0,art:null,path:0,paid:guards[k][1]}}
+function guard(k){return {k,rank:0,xp:0,priority:0,dir:0,cd:0,art:null,path:0,paid:guards[k][1],items:[]}}
 function put(i,k){return S.board[i]={i,k,...xy(i),paid:prices[k]}}
 function starter(randomize=false){
  S=fresh()
@@ -2097,7 +2212,9 @@ function hud(){
  $('hud').innerHTML=parts.map(([k,v,t])=>'<span data-tip="'+t+'">'+icon(k)+(W<501?String(v).replaceAll(' / ','/'):v)+'</span>').join('')
  $('forecast').innerHTML=icon('danger')+'<b>'+entries.map(a=>sides[a.side]).join(' · ').replace('Север · Восток · Юг · Запад','Окружение').replace(/.{25,}/,'Окружение')+'</b>  '+(w.formation||w.name)+(fight()&&w.type==='Boss'?' · '+(units.find(e=>e.boss)?Math.ceil(units.find(e=>e.boss).hp*100/w.hp)+'%':spawned?'Свита':'100%'):' × '+(fight()?units.length+w.count-spawned:w.count))+'  ·  '+w.label
  weatherUI()
+ bagUI()
 }
+function bagUI(){let el=$('bag');if(el)el.innerHTML=icon('bag')+'<b>'+(S.inv?.length||0)+'</b>'}
 function update(){
  hud()
  $('difficulty').hidden=!day()
@@ -2156,6 +2273,7 @@ function remove(i){
  let b=S.board[i]
  S.gold+=b.paid+(b.g?.paid||0)
  if(b.g?.art!=null)S.loot.push(b.g.art)
+ returnItems(b.g)
  delete S.board[i]
 }
 function lower(i){
@@ -2196,8 +2314,9 @@ function hire(b){
  guards.forEach(([s,cost,dmg,t,r,info,col],k)=>{
  let el=action('<canvas width="80" height="88"></canvas><span style="color:'+col+'">'+s+'<br><small>'+info+'<br>'+affinity(k)+'</small></span><b>'+cost+'</b>',()=>{
  if(!day()||S.gold+old<cost)return
- if(b.g?.art!=null)S.loot.push(b.g.art)
- b.g=guard(k);say('hire'+k);S.gold+=old-cost;save();inspect(b.i)
+  if(b.g?.art!=null)S.loot.push(b.g.art)
+  if(b.g?.items?.length)(S.inv??=[]).push(...b.g.items)
+  b.g=guard(k);say('hire'+k);S.gold+=old-cost;save();inspect(b.i)
  },S.gold+old<cost||k===b.g?.k)
  el.querySelector('canvas').getContext('2d').drawImage(images['d'+k],7*96,0,96,96,-10,0,100,100)
  })
@@ -2238,7 +2357,7 @@ function inspect(i){
  }
  if(b.k===2&&!b.g&&day()){hire(b);lowerAction(i);action('Снести постамент',()=>{remove(i);closePanel();save();update()});return}
  let g=b.g
- show(g?guards[g.k][0]+'  ·  '+['I','II','III','IV'][g.rank]:buildings[b.k],g?'<p>'+guards[g.k][5]+'</p><small>Урон '+Math.round(strength(g))+' · Дальность '+range(g,i).toFixed(1)+(high(i)?' (+1 за высоту)':'')+' · Ур. '+level(g)+'<br>Опыт '+Math.floor(g.xp)+(g.art!=null?'<br>'+relics[g.art][0]+' · '+relics[g.art][1]:'')+(g.path?' · '+(g.path===1?'Сила':'Зоркость'):'')+'</small>':'<p>'+[ 'Задержит орду на 0,1 с при полном перекрытии','В проходе шириной в одну клетку между каменными стенами скорость врагов падает на 30%. Не действует на неудержимых. Пролом за 0,3 с.','Свободен для перемещения','Освещает путь','+12% урона союзникам рядом','Задерживает врагов и наносит урон'][b.k]+'</p>',i)
+ show(g?guards[g.k][0]+'  ·  '+['I','II','III','IV'][g.rank]:buildings[b.k],g?'<p>'+guards[g.k][5]+'</p><small>Урон '+Math.round(strength(g))+' · Дальность '+range(g,i).toFixed(1)+(high(i)?' (+1 за высоту)':'')+' · Ур. '+level(g)+'<br>Опыт '+Math.floor(g.xp)+(g.art!=null?'<br>'+relics[g.art][0]+' · '+relics[g.art][1]:'')+((g.items?.length)?'<br>Предметы: '+g.items.map(it=>'<span style="color:'+itemColor(it)+'">'+it.name+'</span>').join(', '):'')+(g.path?' · '+(g.path===1?'Сила':'Зоркость'):'')+'</small>':'<p>'+[ 'Задержит орду на 0,1 с при полном перекрытии','В проходе шириной в одну клетку между каменными стенами скорость врагов падает на 30%. Не действует на неудержимых. Пролом за 0,3 с.','Свободен для перемещения','Освещает путь','+12% урона союзникам рядом','Задерживает врагов и наносит урон'][b.k]+'</p>',i)
  if(g){
  pop.insertAdjacentHTML('beforeend',progress(g))
  pop.querySelector('details').ontoggle=position
@@ -2254,15 +2373,52 @@ function inspect(i){
  if(!g.path&&g.rank>=1)for(let j of [1,2])action(j===1?'Сила · +35% урона':'Зоркость · +1 дальности',()=>{g.path=j;save();inspect(i)})
  if(g.art!=null)action('Снять · '+relics[g.art][0],()=>{S.loot.push(g.art);g.art=null;save();inspect(i)})
  else for(let j of S.loot)action(relics[j][0]+'<br><small>'+relics[j][1]+'</small>',()=>{g.art=j;S.loot.splice(S.loot.indexOf(j),1);save();inspect(i)})
+ let worn=g.items||[]
+ for(let j=0;j<worn.length;j++){let it=worn[j];action('Снять · <span style="color:'+itemColor(it)+'">'+it.name+'</span><br><small>'+itemText(it)+'</small>',()=>{S.inv??=[];S.inv.push(it);g.items.splice(j,1);save();inspect(i)})}
+ if(worn.length<ITEM_SLOTS)action('Надеть предмет'+(S.inv?.length?' · '+S.inv.length:''),()=>inventoryMenu(i),!(S.inv?.length))
+ else pop.insertAdjacentHTML('beforeend','<small>Оба места для предметов заняты.</small>')
  action('Заменить защитника',()=>hire(b))
- action('Отозвать · +'+g.paid+' ср.',()=>{S.gold+=g.paid;if(g.art!=null)S.loot.push(g.art);delete b.g;save();closePanel();update()})
+ action('Отозвать · +'+g.paid+' ср.',()=>{S.gold+=g.paid;if(g.art!=null)S.loot.push(g.art);returnItems(g);delete b.g;save();closePanel();update()})
  }}
  lowerAction(i)
  if(day())action('Снести · +'+(b.paid+(g?.paid||0))+' ср.',()=>{remove(i);field=flow();save();closePanel();update()})
 }
+function inventoryMenu(target=-1){
+ if(target>=0&&(!day()||!S.board[target]?.g))return
+ closePanel();S.inv??=[]
+ let items=S.inv,g=target>=0?S.board[target].g:null
+ let note=g?'<b>'+guards[g.k][0]+'</b> · занято '+((g.items?.length||0))+' / '+ITEM_SLOTS+'. Выберите предмет, чтобы надеть его днём.':'Предметы выпадают с обычных врагов и боссов. На карте они светятся цветом качества без названий; здесь видны название и свойства. Нажмите на предмет, чтобы надеть его на башню днём.'
+ show('Инвентарь · '+items.length,'<p class="muted">'+note+'</p>',g?target:-1)
+ if(!items.length){pop.insertAdjacentHTML('beforeend','<p>Пока пусто.</p>');return}
+ let order=items.map((it,idx)=>({it,idx})).sort((a,b)=>b.it.q-a.it.q||a.it.name.localeCompare(b.it.name,'ru'))
+ for(let {it,idx} of order){
+  let q=ITEM_QUALITIES[it.q]
+  action('<span style="color:'+q.color+'">'+it.name+'</span><br><small><span style="color:'+q.color+'">'+q.name+'</span> · '+itemText(it)+'</small>',()=>{
+   if(g)equipItem(target,idx);else chooseTowerForItem(idx)
+  },!day())
+ }
+ if(g)action('Назад к защитнику',()=>inspect(target))
+}
+function equipItem(target,idx){
+ if(!day())return
+ let b=S.board[target],g=b?.g,item=S.inv?.[idx];if(!g||!item)return
+ g.items??=[];if(g.items.length>=ITEM_SLOTS)return
+ S.inv.splice(idx,1);g.items.push(item);save();update();inspect(target)
+}
+function chooseTowerForItem(idx){
+ if(!day())return
+ let item=S.inv?.[idx];if(!item)return
+ closePanel()
+ show('Надеть предмет','<p><b style="color:'+itemColor(item)+'">'+item.name+'</b><br><small style="color:'+itemColor(item)+'">'+itemQuality(item)+'</small><br>'+itemText(item)+'</p><p class="muted">Выберите защитника со свободным местом.</p>')
+ let list=board().filter(b=>b.g&&(b.g.items?.length||0)<ITEM_SLOTS)
+ if(!list.length)pop.insertAdjacentHTML('beforeend','<p>Свободных мест нет: у каждого защитника уже по '+ITEM_SLOTS+' предмета.</p>')
+ for(let b of list){let g=b.g;action(guards[g.k][0]+' · '+['I','II','III','IV'][g.rank]+'<br><small>Ур. '+level(g)+' · предметов '+((g.items?.length||0))+'/'+ITEM_SLOTS+'</small>',()=>equipItem(b.i,idx))}
+ action('Назад',()=>inventoryMenu())
+}
 function menu(){
  closePanel();show('НАВЬ · Сорок ночей','<p>Проведите орду длинным путём к капищу. Если пути нет, враги пробьют стену. Постаменты проходимы.</p><p>Днём тяните стены по сетке. Нажмите на постамент для найма или улучшения. Ночью клавиши 1–3 выбирают силу бога. Призовите двух разных богов за ночь, указав область на карте.</p><small>WASD / перетаскивание — обзор<br>Q, E — поворот · R — центр · G — путь<br>B — башни · V — высота<br>1–7 — стройка и снос · 8 — насыпь · Esc / ПКМ — отмена<br>Пробел — ночь / пауза · T — скорость<br>Сохранение перед каждой ночью</small>')
  if(day()&&S.gifts?.length)action('Дар предков',gifts)
+ action('Инвентарь · '+(S.inv?.length||0),()=>inventoryMenu())
  if(day())action('Сложность · '+difficulties[difficulty()][0],difficultyMenu)
  action('Мудрость дружины · '+unspent(),()=>training(-1))
  action('Графика · '+(lightMode?'экономная':'полная')+' · сменить',toggleGraphics)
@@ -2284,6 +2440,7 @@ $('forecast').onclick=()=>{
  action('К месту наступления',()=>{cam=xy(entries[0].i);closePanel()})
 }
 $('weather').onclick=weatherPop
+$('bag').onclick=()=>inventoryMenu()
 function toggleSound(){enabled=!enabled;if(enabled)unlock();else silence();applyMix();audioTick();update()}
 async function full(){try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen()}catch{notify('Полный экран недоступен в этом браузере')}}
 function cycle(){speed=speed===4?1:speed*2;update()}
@@ -2358,7 +2515,7 @@ window.onkeydown=e=>{
  if(e.repeat||e.ctrlKey||e.altKey||e.metaKey)return
  if(fight()&&/^Digit[1-3]$/.test(k)){pickGod(+k.slice(-1)-1);return}
  if(/^Digit[1-8]$/.test(k))choose(+k.slice(-1)-1)
- ;({KeyB:()=>switchBuild(2),KeyV:()=>switchBuild(1),KeyQ:()=>rotate(-1),KeyE:()=>rotate(1),KeyR:home,Escape:cancel,KeyT:cycle,KeyF:full,KeyM:toggleSound,KeyH:menu,KeyG:()=>{guide=!guide;update()},Space:day()?start:pause})[k]?.()
+ ;({KeyB:()=>switchBuild(2),KeyV:()=>switchBuild(1),KeyQ:()=>rotate(-1),KeyE:()=>rotate(1),KeyR:home,Escape:cancel,KeyT:cycle,KeyF:full,KeyM:toggleSound,KeyH:menu,KeyI:()=>inventoryMenu(),KeyG:()=>{guide=!guide;update()},Space:day()?start:pause})[k]?.()
 }
 window.onkeyup=e=>keys.delete(e.code)
 window.onblur=()=>{keys.clear();drag=null;pointers.clear()}
