@@ -363,7 +363,9 @@ function sellItem(index){
 const oldN=47,N=67,M=(N-1)/2,L=N*N,center=M*N+M,cell=(x,y)=>x<0||y<0||x>=N||y>=N?-1:y*N+x,
  xy=i=>({x:i%N,y:Math.floor(i/N)}),at=p=>cell(Math.round(p.x),Math.round(p.y)),dist=(p,q)=>Math.hypot(p.x-q.x,p.y-q.y),
  neighbors=Array.from({length:L},(_,i)=>[i-N,i+1,i+N,i-1].filter(j=>j>=0&&j<L&&Math.abs(j%N-i%N)<=1))
-const buildings=['Частокол','Каменная стена','Постамент','Факел','Костёр','Капкан','Снос','Насыпь'],prices=[1,3,8,4,12,10,0,5]
+const buildings=['Частокол','Каменная стена','Постамент','Факел','Костёр','Капкан','Снос','Насыпь']
+buildings[20]='Ворота';buildings[21]='Священный огонь';buildings[22]='Рогатки'
+const prices=[1,3,8,4,12,10,0,5];prices[20]=16;prices[21]=24;prices[22]=14
 const guards=[
  ['Лучник',50,14,.62,4.6,'Стреляет каждые 0,62 с. Со II ранга бьёт ещё две цели.', '#f7d68c'],
  ['Дружинник',70,48,1.26,4,'Тяжёлая стрела пробивает половину брони','#eef6ff'],
@@ -379,8 +381,8 @@ const relics=[['Лук Перуна','Две дополнительные дуг
 const names={thrall:'Упыри',swarm:'Навьи',cultist:'Русалки',knight:'Чёрные витязи',marauder:'Волколаки',husk:'Мертвяки',bat:'Ночные духи',brute:'Лешие',spider:'Кикиморы',broodmother:'Лихо',wisp:'Болотницы',gargoyle:'Змеи',golem:'Дивы',inquisitor:'Вий',lich:'Кощей'}
 const skins={thrall:'zombie',swarm:'skeleton_weak',cultist:'skeleton_mage',knight:'skeleton_archer',marauder:'goblin_elite',husk:'skeleton',bat:'wyvern_air',brute:'minotaur',spider:'goblin',broodmother:'antlion',wisp:'ice_ant',gargoyle:'wyvern',golem:'minotaur',inquisitor:'wyvern_fire',lich:'skeleton_mage'}
 const sides=['Север','Восток','Юг','Запад'],bonus=n=>[6,16,26,36].includes(n)
-function fresh(){return {difficulty:1,pressure:0,mapSize:N,wave:1,phase:'prep',rng:314159,gold:212,lives:30,bonusWalls:0,hills:{},board:{},loot:[],inv:[],itemSeq:0,kills:0}}
-let S=fresh(),w,entries,field,units=[],fx=[],bins=Array.from({length:L},()=>[]),tick=0,spawned=0,escaped=0,broken={},paused=false,speed=1
+function fresh(){return {difficulty:1,pressure:0,mapSize:N,wave:1,phase:'prep',rng:314159,gold:212,lives:30,bonusWalls:0,hills:{},board:{},loot:[],inv:[],itemSeq:0,kills:0,soulsSaved:0,soulsLost:0,soulsStolen:0,lastNight:null}}
+let S=fresh(),w,entries,field,units=[],fx=[],bins=Array.from({length:L},()=>[]),tick=0,spawned=0,escaped=0,broken={},paused=false,speed=1,beforeKills=0
 const HORDE_MULTIPLIER=10,MAX_ACTIVE_ENEMIES=280,REINFORCE_BATCH=20,HORDE_CLEAVE_TARGETS=5,HORDE_DAMAGE_SCALE=.1
 const board=()=>Object.values(S.board),walls=()=>30+10*S.wave+S.bonusWalls,pads=()=>2+Math.ceil(.6*S.wave),count=k=>board().filter(b=>k===0?b.k<2:b.k===k).length
 const high=i=>!!S.hills?.[i],hillLimit=()=>5+S.wave,hillCount=()=>Object.keys(S.hills||{}).length
@@ -404,40 +406,58 @@ function forecast(){
  w=waveInfo({wave,bonus:bonus(wave),waveMods:row.mods,open:1,pressure:1})
  if(bonus(wave))w.mods=['wealthy']
  w.escort=escorts[wave]
+ let sc=boss?null:scenarioFor(wave)
+ w.scenario=sc
+ if(sc)for(let m of sc.mods||[])if(!w.mods.includes(m))w.mods.push(m)
  weatherSetup()
  w.name=names[w.arch];if(w.type==='Air')w.label='Быстрая'
- w.hp=Math.round(w.hp*(1+.052*(wave-1)+.0038*(wave-1)**2)*(boss?3.7-wave*.032:w.type==='Mass'?1.1:1))
- w.hp=Math.max(1,Math.round(w.hp*(boss?Math.min(pressure(),2):pressure())))
- w.speed*=(w.type==='Mass'?.81:.91)*speedAt()
- if(!boss){
-  let baseCount=w.count
-  w.count=baseCount*HORDE_MULTIPLIER
-  w.hp/=HORDE_MULTIPLIER
-  w.reward/=HORDE_MULTIPLIER
-  w.xp/=HORDE_MULTIPLIER
-  w.density=(w.density||0)/HORDE_MULTIPLIER
-  w.leakUnit=Math.max(1,Math.ceil(w.count/formats[w.type][1]))
-  w.horde=true
+ if(sc){
+  w.soulReturn=sc.soulReturn;w.counter=sc.counter;w.threatBudget=Math.round(threatBudget(wave));w.threatWeight=scenarioThreatWeight(sc)
  }
- let n=boss?1:wave%12===0?4:wave%5===0||wave%7===0?2:1
- entries=Array.from({length:n},(_,j)=>{
- let side=(wave+(n===2?2*j:j))%4,a=6+(wave*13+j*9+(wave>1?(S.variant||0)%53:0))%(N-12)
- let i=[a,a*N+N-1,L-N+a,a*N][side]
- return {side,i,stride:side%2?N:1}
+ let fronts=boss?1:sc?.fronts||2,baseSide=(wave+(S.variant||0))%4
+ entries=Array.from({length:fronts},(_,j)=>{
+  let side=(baseSide+(fronts===2?2*j:fronts===4?j:0))%4,a=6+(wave*13+j*9+(wave>1?(S.variant||0)%53:0))%(N-12)
+  let i=[a,a*N+N-1,L-N+a,a*N][side]
+  return {side,i,stride:side%2?N:1}
  })
+ if(!boss){
+  let modHP=(w.mods.includes('veteran')?1.2:1)*(w.mods.includes('slowHeavy')?1.3:1)*(w.mods.includes('critWeak')?1.3:1)
+  let total=threatBudget(wave)*pressure()*(TYPE_THREAT[w.type]??1)*modHP
+  if(sc?.single){
+   w.count=1;w.leakUnit=1;w.horde=false
+   w.hp=Math.max(1,Math.round(total/Math.max(.1,scenarioThreatWeight(sc))*100)/100)
+   w.speed*=.85*speedAt()
+  }else{
+   let baseCount=w.count
+   w.count=baseCount*HORDE_MULTIPLIER
+   w.reward/=HORDE_MULTIPLIER
+   w.xp/=HORDE_MULTIPLIER
+   w.density=(w.density||0)/HORDE_MULTIPLIER
+   w.leakUnit=Math.max(1,Math.ceil(w.count/formats[w.type][1]))
+   w.horde=true
+   w.hp=Math.max(.1,Math.round(total/(w.count*(sc?scenarioThreatWeight(sc):1))*100)/100)
+   w.speed*=(w.type==='Mass'?.81:.91)*speedAt()
+  }
+ }else{
+  w.hp=Math.round(w.hp*(1+.052*(wave-1)+.0038*(wave-1)**2)*(3.7-wave*.032))
+  w.hp=Math.max(1,Math.round(w.hp*Math.min(pressure(),2)))
+  w.speed*=.91*speedAt()
+ }
  planWave();field=flow()
+ if(typeof clearNavCaches==='function')clearNavCaches()
 }
 // Each destination has a fixed entry cost. Merging three monotone queues
 // extracts the nearest cell without scanning the entire frontier.
 const breachCost=L*L,queues=[new Int32Array(L),new Int32Array(L),new Int32Array(L)]
-function flow(extra,raised){
+function flow(extra,raised,target){
+ let goal=target??center
  const d=new Float64Array(L).fill(Infinity),heads=[0,0,0],tails=[1,0,0]
  const types=new Uint8Array(L),costs=[1,L+1,breachCost+1]
  for(let i in S.hills)types[i]=1
  if(raised)for(let i of raised)types[i]=1
- for(let i in S.board)if(S.board[i].k<2)types[i]=2
+ for(let i in S.board)if(S.board[i].k<2||closedGate(+i))types[i]=2
  if(extra)for(let i of extra)types[i]=2
- d[center]=0;queues[0][0]=center
+ d[goal]=0;queues[0][0]=goal
  for(let n=0;n<L;n++){
  let best=Infinity,which=0
  for(let a=0;a<3;a++)if(heads[a]<tails[a]){
@@ -461,8 +481,11 @@ function toward(i,d,id=0){
 }
 function start(){
  if(S.phase!=='prep')return
- beforeNight=S.lives;clearGods();save();closePanel();tool=-1;paused=false;S.phase='fight';tick=spawned=escaped=0;broken={}
- for(let b of board()){b.cd=0;if(b.g)resetGuard(b.g)}
+ beforeNight=S.lives;beforeKills=S.kills;S.soulsSaved=S.soulsLost=S.soulsStolen=0
+ clearGods();save();closePanel();tool=-1;paused=false;S.phase='fight';tick=spawned=escaped=0;broken={};w.soulNotified=false
+ if(typeof resetTactics==='function')resetTactics()
+ for(let b of board()){b.cd=0;if(b.g)resetGuard(b.g);if(b.k===20){b.toggles=0;b.switchAt=0}}
+ if(typeof updateLightMap==='function')updateLightMap()
  playlist=w.type==='Boss'?'boss':'battle'
  summoned=0;silence();horn()
  let side=entries[0].side
@@ -481,8 +504,9 @@ function spawn(){
  let p=xy(a.i+(w.count===1?0:(slot*5%9-4)*a.stride))
  let role=id%14===0?w.escort:null
  if(role&&!id)say(role+'_intro_'+(S.wave%2+1))
+ let arch=group?.arch??w.arch,trait=group?.trait??null,def=TACTIC_ARCH[arch]||{}
  let hp=(group?.hp??w.hp)*(role?2:1),shield=hp*(group?.trait==='ward'?.4:hasMod('shield')?.2:hasMod('manaShield')?.24:0)
- units.push({...p,id,role,trait:group?.trait,arch:group?.arch??w.arch,skin:role?escortTypes[role][1]:skins[group?.arch??w.arch],callAt:tick+80,hp,shield,stage:0,boss:w.type==='Boss',max:hp,dir:0,speed:w.speed*(group?.pace??1)*(.9+.2*random(S)),slow:0,burn:0,curse:0})
+ units.push({...p,id,role,trait,arch,skin:role?escortTypes[role][1]:skins[arch],callAt:tick+80,hp,shield,stage:0,boss:w.type==='Boss',max:hp,dir:0,speed:w.speed*(group?.pace??1)*(.9+.2*random(S)),slow:0,burn:0,curse:0,armor:w.armor+(trait==='plate'?35:0)+(def.armorPlus||0),entryGate:a,returnGate:null,soul:false,retreat:false,flying:arch==='flyer',digUses:arch==='digger'?2:0,raiseLeft:arch==='necromancer'?3:0,breachTarget:0,breachReady:0,siegeThink:tick+20,huntAt:tick+60+id%30,phaseAt:arch==='wraith'?tick+140+(id%80):null,lightNext:arch==='lighteater'?tick+120+(id%50):null})
 }
 let occupied=[]
 function indexEnemies(){
@@ -501,33 +525,38 @@ function nearby(p,r,fn){
 }
 function walk(e){
  let i=at(e)
+ if(e.soul&&e.returnGate&&i===e.returnGate.i){e.out=true;if(w.type!=='Bonus'&&w.leak!==0){S.lives=Math.max(0,S.lives-1);S.soulsLost=(S.soulsLost||0)+1}escaped++;fx.push({kind:'ring',x:e.x,y:e.y,color:'#9fe8ff',r:2.2,total:.6,life:.6});sound('powers/teleport',.3,1,'soulLost',300);return}
  if(i===center){
+  if(e.arch==='soulthief'&&!e.soul&&w.soulReturn){startSoulTheft(e);return}
  e.out=true
  let before=S.lives
  if(e.boss&&S.wave===40)S.lives=0
  else if(e.raised&&w.type==='Boss')S.lives=Math.max(0,S.lives-1)
- else if(escaped++%w.leakUnit===0)S.lives=Math.max(0,S.lives-(w.leak||1))
+  else if(escaped++%w.leakUnit===0)S.lives=Math.max(0,S.lives-(w.leak??1))
  if(before>6&&S.lives<=6)say('critical')
  else if(escaped===1&&!e.raised)say('wounded')
  return
  }
  if(e.frozen>tick||e.climb>tick)return
- let j=toward(i,field,e.id)
+ if(isSiege(e)&&e.breachTarget){let b=S.board[e.breachTarget],tx=e.breachTarget%N,ty=Math.floor(e.breachTarget/N);if(b&&(wall(e.breachTarget)||closedGate(e.breachTarget))&&Math.hypot(e.x-tx,e.y-ty)<=3.3)return}
+ if(e.flying){let dx=M-e.x,dy=M-e.y,m=Math.hypot(dx,dy)||1;let slow=e.slow>tick?(e.soul?1-(1-.55)*.7:.55):1;let step=e.speed*DT*slow*(e.gust>tick?.7:1)*(e.warlord>tick?1.12:1)*(nowWeather().speed??1)*(1+(e.rage||0))*(e.soul?1.25:1);e.x=clamp(e.x+dx/m*step,0,N-1);e.y=clamp(e.y+dy/m*step,0,N-1);e.dir=Math.atan2(dy,dx);return}
+ let baseNav=(!e.soul&&tick<routeHoldUntil&&routeHoldField)?routeHoldField:field
+ let nav=e.soul&&e.returnGate?exitField(e.returnGate.i):baseNav
+ let j=toward(i,nav,e.id)
  let target=xy(j),u=xy(i)
- if(wall(j)){
- let b=S.board[j]
- if(!broken[j]){broken[j]=tick+(e.boss&&e.arch==='ravager'?0:b.k?6:2);if(Object.keys(broken).length===1)say('blocked')}
- if(tick>=broken[j]){
- delete S.board[j];field=flow();sound('stone_open',.9,1.4,'breach',150);say('breach')
- fx.push({...target,kind:'burst',color:'#f9ba72',life:.45,total:.45});update()
- }
- return
+ if(wall(j)||closedGate(j)){
+  if(isSiege(e))return
+  let b=S.board[j]
+  if(b.k===20&&!(e.boss&&e.arch==='ravager')){damageWall(b,8*DT);if(tick%20===0)burst(b,'#ffb45d',.7);return}
+  if(!broken[j]){broken[j]=tick+(e.boss&&e.arch==='ravager'?0:b.k?6:2);if(Object.keys(broken).length===1)say('blocked')}
+  if(tick>=broken[j]){destroyBarrier(j);say('breach')}
+  return
  }
  let dx=target.x-e.x,dy=target.y-e.y
  // Blend two downhill directions only if the diagonal is also clear.
- let second=neighbors[i].find(h=>h!==j&&field[h]===field[j]&&!wall(h))
+ let second=neighbors[i].find(h=>h!==j&&nav[h]===nav[j]&&!wall(h)&&!closedGate(h))
  let v=second==null?null:xy(second)
- if(v&&v.x!==target.x&&v.y!==target.y&&field[second+j-i]<field[j]){
+ if(v&&v.x!==target.x&&v.y!==target.y&&nav[second+j-i]<nav[j]){
  let a=.34+((e.id*37)%11)*.032
  dx=target.x*(1-a)+v.x*a-e.x;dy=target.y*(1-a)+v.y*a-e.y
  }else{
@@ -535,7 +564,9 @@ function walk(e){
  if(target.x===u.x)dx=(dx+offset)*.53;else dy=(dy+offset)*.53
  }
  e.narrow=stoneSlow(i)&&!hasMod('unstoppable')
- let m=Math.hypot(dx,dy)||1,step=e.speed*DT*(e.trait==='fury'&&e.hp<e.max*.5?1.5:e.trait==='sprint'&&(tick+e.id*7)%100<20?1.55:1)*(e.dash>tick?2.3:1)*(1+(e.rage||0))*(e.slow>tick?.55:e.gust>tick?.7:1)*(e.narrow?.7:1)*(nowWeather().speed??1)
+ let m=Math.hypot(dx,dy)||1
+ let slow=e.slow>tick?(e.soul?1-(1-.55)*.7:.55):1,gust=e.gust>tick?(e.soul?1-(1-.7)*.7:.7):1
+ let step=e.speed*DT*(e.trait==='fury'&&e.hp<e.max*.5?1.5:e.trait==='sprint'&&(tick+e.id*7)%100<20?1.55:1)*(e.dash>tick?2.3:1)*(1+(e.rage||0))*slow*gust*(e.narrow?.7:1)*(e.warlord>tick?1.12:1)*(nowWeather().speed??1)*(e.soul?1.25:1)
  if(e.pushed>tick){
  let p=e.back
  if(p){e.x+=(p.x-e.x)*.35;e.y+=(p.y-e.y)*.35}
@@ -544,12 +575,12 @@ function walk(e){
  let vx=dx/m*step,vy=dy/m*step
  nearby(e,.42,o=>{
  if(o===e)return
- let x=e.x-o.x,y=e.y-o.y,r=Math.sqrt(x*x+y*y)||.001,f=(.42-r)*.11/r
- vx+=x*f;vy+=y*f
+  let x=e.x-o.x,y=e.y-o.y,r=Math.sqrt(x*x+y*y)||.001,f=(.42-r)*.11/r
+  if((!!e.soul)!==(!!o.soul)){let side=e.id<o.id?1:-1;vx+=(-dy/m)*side*.045+x/r*f*.18;vy+=(dx/m)*side*.045+y/r*f*.18}else{vx+=x*f;vy+=y*f}
  })
  let x=clamp(e.x+vx,0,N-1),y=clamp(e.y+vy,0,N-1)
  // A shove must never push a unit onto a ledge it did not choose.
- const pass=k=>!wall(k)&&(!high(k)||high(i)||k===j)
+ const pass=k=>!wall(k)&&!closedGate(k)&&(!high(k)||high(i)||k===j)
  if(pass(at({x,y:e.y})))e.x=x
  if(pass(at({x:e.x,y})))e.y=y
  if(!high(i)&&high(at(e)))e.climb=tick+13
@@ -562,7 +593,7 @@ function walk(e){
   sound('steps/step_'+kind+(1+((e.id+tick)%4)),.055,.85+((e.id%5)*.045),'foot',140)
  }
 }
-const range=(g,i)=>Math.max(1.5,Number(high(i))+guards[g.k][4]+g.rank*.24+(g.path===2?1:0)+(nowWeather().range||0)+gearStat(g,'range'))
+const range=(g,i)=>{let r=Math.max(1.5,Number(high(i))+guards[g.k][4]+g.rank*.24+(g.path===2?1:0)+(nowWeather().range||0)+gearStat(g,'range'));if(w?.scenario?.rangePenalty)r-=w.scenario.rangePenalty;if(fight()&&!litCell(i)&&!high(i))r*=.78;return Math.max(1.2,r)}
 function strength(g){return (1+.05*wisdom(0))*guards[g.k][2]*[1,1.8,3.3,5.8][g.rank]*(1+.04*(level(g)-1))*(g.path===1?1.35:1)*(1+gearStat(g,'dmg')/100)}
 function defend(b,all){
  if(b.k===5&&--b.cd<=0){nearby(b,.55,e=>{hit(e,12+S.wave*2);chill(e,20);b.cd=50;burst(b,'#dfba71',.65)});return}
@@ -578,6 +609,7 @@ function defend(b,all){
  let best=Infinity
  nearby(b,range(g,b.i),e=>{
  if(e.out)return
+ if(e.arch==='wraith'&&!canSeeStealth(b,e))return
  let d=field[at(e)],v=[d,-d,-e.hp,e.hp][g.priority]
  if(v<best){best=v;g.aim=e}
  })
@@ -586,6 +618,8 @@ function defend(b,all){
 function step(){
  if(S.phase!=='fight'||paused)return
  tick++
+ if(tick%10===0)lightMapDirty=true
+ if(lightMapDirty)updateLightMap()
  weatherStep()
  let cap=w.type==='Boss'?Infinity:MAX_ACTIVE_ENEMIES,batch=0
  while(spawned<w.count&&units.length<cap&&batch<REINFORCE_BATCH){
@@ -599,12 +633,13 @@ function step(){
  spawn();batch++
  }
  indexEnemies()
+ if(typeof spikeTick==='function')spikeTick()
  for(let e of units){
  if(w.mods.includes('cleanse')&&tick%60===0)e.slow=e.curse=e.burn=e.frozen=e.fracture=e.poison=e.gust=0
  if(w.mods.includes('regen'))e.hp=Math.min(e.max,e.hp+e.max*.0005)
  if(e.burn>=tick)hit(e,e.dot*DT,e.owner,5)
  if(e.poison>=tick)hit(e,e.venom*DT,e.witch,5)
- if(e.hp>0){if(e.role)escortTick(e);if(e.trait)specialTick(e);walk(e)}
+ if(e.hp>0){if(e.role)escortTick(e);if(e.trait)specialTick(e);if(e.hp>0&&!e.out){tacticsTick(e);walk(e)}}
  }
  for(let e of units)if(e.hp>0&&e.boss&&!e.out)bossTick(e)
  let all=board().filter(b=>b.k>=2)
@@ -616,6 +651,8 @@ function finish(){
  if(!speaking?.id.includes('_death_'))silence()
  for(let b of board())if(b.g)resetGuard(b.g)
  closePanel();let win=S.lives&&S.wave===40
+ let kills=S.kills-(beforeKills||0)
+ S.lastNight={wave:S.wave,kills,leaks:escaped,soulsSaved:S.soulsSaved||0,soulsLost:S.soulsLost||0,livesLost:Math.max(0,beforeNight-S.lives)}
  if(!S.lives||win){S.phase=win?'win':'over';ending(win);say(win?'victory':'defeat');update();result();return}
  adjustPressure()
  let reward=bonus(S.wave)?40+3*S.wave:20+2*S.wave+Math.min(40,Math.floor(S.gold*.05))
@@ -625,7 +662,7 @@ function finish(){
  S.gold=Math.floor(S.gold)+reward;S.wave++;S.phase='prep'
  forecast();save();update();say('dawn',a>=0?'relic':!escaped&&S.wave%3===0?'perfect':'upgrades')
  sound('level_up',.3,1,'level',900)
- notify((unspent()?'Мудрость +'+unspent()+'  ·  ':'Рассвет  ·  ')+'+'+reward+' серебра'+(a>=0?'  ·  Дар предков':'')+(bonus(S.wave-1)?'  ·  +6 стен':''))
+ notify((unspent()?'Мудрость +'+unspent()+'  ·  ':'Рассвет  ·  ')+'+'+reward+' серебра'+'  ·  убито '+kills+' · прорыв '+escaped+(S.soulsLost?' · душ унесено '+S.soulsLost:'')+(a>=0?'  ·  Дар предков':'')+(bonus(S.wave-1)?'  ·  +6 стен':''))
  if(a>=0)gifts()
 }
 
@@ -785,9 +822,9 @@ function tickGuard(b,all){
  }
  return !(g.frozen>tick)
 }
-function hit(e,n,g,type=attackKinds[g?.k]){
+function hit(e,n,g,type=attackKinds[g?.k],origin){
  if(e.hp<=0||e.out)return
- let magic=type>=3,armor=e.raised?1:w.armor+(e.trait==='plate'?35:0)
+ let magic=type>=3,armor=e.raised?1:(e.armor??(w.armor+(e.trait==='plate'?35:0)))
  if(type!=null){
  n*=damageMatrix[type][e.raised?0:armorByArch[e.arch]??w.armorType]
  n=weatherDamage(n,g,type)
@@ -807,13 +844,28 @@ function hit(e,n,g,type=attackKinds[g?.k]){
  if(!magic)n*=100/(100+Math.max(0,armor-(e.fracture>tick?e.pen:0))*(g?.k===1 ? .5 : 1))
  }
  n*=((tick<e.curse)?(e.deep?2:1.5):1)*(g?.art===2&&e.boss?3:1)
+ if(e.warlord>tick)n*=.88
+ if(origin){
+  let ox=origin.x-e.x,oy=origin.y-e.y,om=Math.hypot(ox,oy)||1,dot=(ox*Math.cos(e.dir||0)+oy*Math.sin(e.dir||0))/om,dxo=ox/om,dyo=oy/om
+  if(e.lastHit&&e.lastHit.x*dxo+e.lastHit.y*dyo<.25)e.crossfire=tick+60
+  e.lastHit={x:dxo,y:dyo}
+  let protectedByShield=false
+  nearby(e,2.2,o=>{if(o!==e&&o.arch==='shieldman'&&o.hp>0){let sx=o.x-e.x,sy=o.y-e.y,sm=Math.hypot(sx,sy)||1;if((sx*dxo+sy*dyo)/sm>.25&&dot>.1)protectedByShield=true}})
+  if(e.crossfire>tick)n*=1.1
+  if(e.arch==='shieldman'){if(dot>.35)n*=e.crossfire>tick?.82:.55;else if(dot<-.35)n*=1.35}
+  else if(protectedByShield)n*=e.crossfire>tick?.85:.75
+  if(e.flying&&high(at(origin)))n*=1.6
+ }
+ if(e.arch==='wraith')n*=holyAt(e)?1.15:(litAt(e)?1:.5)
  if(e.shield>0){
  let absorbed=Math.min(n*(hasMod('manaShield')?.8:1),e.shield)
  e.shield-=absorbed;n-=absorbed
  if(!e.shield)burst(e,'#8bdfff')
  }
  if(holyGround(e))n*=1.6
- e.hp-=n*(e.guarded>tick?.82:1)
+ let applied=n*(e.guarded>tick?.82:1)
+ if(g){g.dmgDone=(g.dmgDone||0)+applied;if(e.hp<=applied)g.killsStat=(g.killsStat||0)+1}
+ e.hp-=applied
  if(e.boss&&tick%15===0)sound('enemies/'+deathFamily(skins[e.arch])+'_hit',.15,.84,'bossHit',200)
  threshold(e)
  if(e.hp<=0&&e.boss&&e.arch==='lich'&&!e.revived){
@@ -831,6 +883,7 @@ function hit(e,n,g,type=attackKinds[g?.k]){
  if(g)g.xp+=(1+.15*wisdom(2))*w.xp*3*(hasMod('veteran')?1.5:1)
  if(hasMod('frenzy'))nearby(e,2,o=>o.rage=Math.min(.6,(o.rage||0)+.07))
  }
+ if(typeof onEnemyDeath==='function')onEnemyDeath(e)
  dropLoot(e)
  if(e.boss)bossTalk('death')
  let skin=e.skin||skins[w.arch]
@@ -851,12 +904,12 @@ function deathFamily(skin){
 function bolt(p,e,color,kind='arrow'){
  fx.push({kind,from:{x:p.x,y:p.y},x:e.x,y:e.y,color,life:.18,total:.18})
 }
-function chain(e,count,base,g){
+function chain(e,count,base,g,origin){
  let seen=new Set([e]),last=e
  for(let j=0;j<count;j++){
  let q;nearby(last,2.2,o=>{if(!seen.has(o)&&(!q||dist(last,o)<dist(last,q)))q=o})
  if(!q)break
- seen.add(q);hit(q,base*.78**(j+1),g,3);bolt(last,q,'#bfdbff','arc');last=q
+ seen.add(q);hit(q,base*.78**(j+1),g,3,origin);bolt(last,q,'#bfdbff','arc');last=q
  }
 }
 function chill(e,duration,freeze=false){
@@ -875,16 +928,16 @@ function vortex(e,g,push){
  }
  })
 }
-function smite(e,g,base){
+function smite(e,g,base,origin){
  fx.push({kind:'sun',x:e.x,y:e.y,total:.55,life:.55})
  e.shield=0
- hit(e,base*3,g,5)
+ hit(e,base*3,g,5,origin)
  sound('powers/thunder',.32,1.14,'sun',400)
 }
-function quake(e,g,base){
+function quake(e,g,base,origin){
  let r=g.k===7&&g.rank?2:1.55,n=0
  burst(e,'#ff9948',r)
- nearby(e,r,o=>{if(o!==e&&n++<7)hit(o,base*.65,g,2)})
+ nearby(e,r,o=>{if(o!==e&&n++<7)hit(o,base*.65,g,2,origin)})
 }
 function cast(b,e,all,base){
  let g=b.g,k=g.k,cost=powers[k][3],master=g.rank===3
@@ -895,12 +948,12 @@ function cast(b,e,all,base){
  burst(k===6?b:e,color,k===6?3.5:k===2&&master?2.5:1.5)
  switch(k){
  case 0:{
- let n=0;nearby(e,2.7,o=>{if(o!==e&&n++<5){bolt(b,o,color);hit(o,base,g)}})
- if(master)hit(e,base,g);break}
- case 1:e.shield=0;if(master)chill(e,20,true);hit(e,base*2.2,g);break
- case 2:nearby(e,master?2.5:1.5,o=>hit(o,base*(master?2:1),g,5));break
+ let n=0;nearby(e,2.7,o=>{if(o!==e&&n++<5){bolt(b,o,color);hit(o,base,g,attackKinds[g.k],b)}})
+ if(master)hit(e,base,g,attackKinds[g.k],b);break}
+ case 1:e.shield=0;if(master)chill(e,20,true);hit(e,base*2.2,g,attackKinds[g.k],b);break
+ case 2:nearby(e,master?2.5:1.5,o=>hit(o,base*(master?2:1),g,5,b));break
  case 3:if(master)nearby(e,1.5,o=>chill(o,20,true));else chill(e,20,true);break
- case 4:hit(e,base,g,5);chain(e,5,base,g);break
+ case 4:hit(e,base,g,5,b);chain(e,5,base,g,b);break
  case 5:nearby(e,1.8,o=>{o.shield=0;o.pen=40;o.fracture=tick+80});break
  case 6:for(let a of all)if(a.g&&dist(a,b)<=3.5){
  a.g.muted=a.g.frozen=a.g.chilled=0;if(master)a.g.haste=tick+80
@@ -911,6 +964,8 @@ function cast(b,e,all,base){
 }
 function fire(b,e,all){
  let g=b.g,k=g.k,magic=attackKinds[k]>=3,base=strength(g),color=guards[k][6]
+ if(g.path===3){if(e.flying)base*=1.45;if(e.armorType===2||e.armorType===3)base*=.85}
+ if(!e.flying&&!high(b.i)&&typeof shotBlocked==='function'&&shotBlocked(b,e))base*=.8
  if(w.horde)base*=HORDE_DAMAGE_SCALE
  let near=all.filter(a=>a!==b&&dist(a,b)<3.5)
  if(near.some(a=>a.g?.k===6))base*=1.3
@@ -933,10 +988,10 @@ function fire(b,e,all){
  let n=0
  nearby(e,1.45,o=>{
  if(o!==e&&++n>3)return
- if(k===0&&g.rank&&o!==e&&n<=2){bolt(b,o,color);hit(o,base*.42,g)}
+  if(k===0&&g.rank&&o!==e&&n<=2){bolt(b,o,color);hit(o,base*.42,g,undefined,b)}
  if(k===2||g.art===1){
  o.burn=tick+40;o.dot=base*.42;o.owner=g
- if(k===2&&g.rank&&o!==e)hit(o,base*.45,g,5)
+  if(k===2&&g.rank&&o!==e)hit(o,base*.45,g,5,b)
  }
  if(k===3)chill(o,g.rank?60:34)
  if(k===5){
@@ -946,17 +1001,17 @@ function fire(b,e,all){
  })
  let casting=g.rank>=2&&!g.noCast&&!(g.muted>tick)&&!(g.castAt>tick)&&g.mana>=powers[k][3]
  cast(b,e,all,base)
- if(k===7||g.art===6&&g.shots%3===0)quake(e,g,base)
+ if(k===7||g.art===6&&g.shots%3===0)quake(e,g,base,b)
  if(!(k===8&&casting)&&(k===8||g.art===13&&g.shots%4===0))vortex(e,g,g.shots%3===0||g.art===13&&g.shots%4===0)
- if(g.art===14&&g.shots%6===0)smite(e,g,base)
- hit(e,base,g)
+ if(g.art===14&&g.shots%6===0)smite(e,g,base,b)
+ hit(e,base,g,attackKinds[k],b)
  bolt(b,e,color)
- if(k===4||g.art===0)chain(e,(k===4?(g.rank?4:3):0)+(g.art===0?2:0),base,g)
+ if(k===4||g.art===0)chain(e,(k===4?(g.rank?4:3):0)+(g.art===0?2:0),base,g,b)
  if(w.horde){
   let n=0
   nearby(e,2.6,o=>{
    if(o===e||o.boss||n>=HORDE_CLEAVE_TARGETS)return
-   n++;hit(o,base,g,attackKinds[g.k])
+   n++;hit(o,base,g,attackKinds[g.k],b)
   })
  }
  let shot=k>=2&&k<=5?'tower'+((k-2)*4+g.rank):['powers/shoot','powers/arrow_wall'][k]||['powers/thunder','powers/spikes','powers/freeze','powers/shock'][k-6]
@@ -1180,10 +1235,26 @@ function structure(b){
  }
  for(let j=0;j<=g.rank;j++)diamond((j-g.rank*.5)*7,8,3,guards[g.k][6])
  }else poly([[-6,-13],[6,-13],[0,-13],[0,-17],[0,-9]],null,'#fff2b0',2)
- }else if(k===3){post(0,0,false,32);flame(0,-33)}
- else if(k===4){c.drawImage(images.t5,-24,-36,48,48);flame(0,-8,1.6)}
- else{diamond(0,0,22,'#351f15','#cda97a');for(let x=-12;x<=12;x+=6)poly([[x-3,1],[x,-12],[x+3,1]],'#cfbaa0','#302821')}
+ }else if(k===3){post(0,0,false,32);if(b.outUntil>tick)darkFire(-12);else flame(0,-33)}
+ else if(k===4){c.drawImage(images.t5,-24,-36,48,48);if(b.outUntil>tick)darkFire(-4);else flame(0,-8,1.6)}
+ else if(k===20){
+  shade(-5,3,38);post(-22,0,true,30);post(22,0,true,30)
+  if(b.open){poly([[-20,-6],[-15,-25],[-8,-19],[-13,0]],'#5b4a33','#d8b070',1.6);poly([[20,-6],[15,-25],[8,-19],[13,0]],'#5b4a33','#d8b070',1.6)}
+  else{for(let x=-15;x<=15;x+=7)poly([[x,-25],[x,-4]],null,'#c9a268',2.4);poly([[-19,-26],[19,-26]],null,'#f0c988',2)}
+  oval(0,-2,26,7,b.open?'#6fffd322':'#ff6b4a22')
+  if(b.maxHp&&b.hp<b.maxHp)rectHp(b,-22,-62,44)
+ }else if(k===21){
+  shade(-5,3,44);box(0,0,24,15,'#b9b8ab','#58574f','#33332e')
+  for(let x=-17;x<=17;x+=8)box(x,7,5,10,'#9a988c','#5b5a51','#33322d')
+  if(b.outUntil>tick)darkFire(-14)
+  else{light(0,-24,70,'#9fdcff88');poly([[-7,0],[-10,-15],[-3,-10],[0,-30],[4,-12],[9,-7],[6,0]],'#bdeaff','#f5fbff',1.2);poly([[-3,-2],[-2,-18],[2,-8],[0,-2]],'#f7fdff')}
+ }else if(k===22){
+  shade(-4,3,26);box(0,5,24,4,'#6a5a3e','#453a29','#2b241c')
+  for(let [x,h] of [[-16,26],[-8,32],[0,38],[8,32],[16,26]]){poly([[x-4,6],[x,-h],[x+4,6]],'#c7b597','#2e271e');poly([[x-2,2],[x,-h+8]],null,'#f3e6c9',1.2)}
+ }else{diamond(0,0,22,'#351f15','#cda97a');for(let x=-12;x<=12;x+=6)poly([[x-3,1],[x,-12],[x+3,1]],'#cfbaa0','#302821')}
 }
+function darkFire(y){oval(0,y+10,13,6,'#0c0c0fd0');for(let j=0;j<3;j++)oval(3*Math.sin(clock*1.3+j),y-14-j*9,4+j,3+j,'#5b5660'+(j?'55':'88'));poly([[0,y-2],[-5,y-10],[-1,y-16],[2,y-10]],'#3f3c46')}
+function rectHp(b,x,y,w){c.fillStyle='#1b1510';c.fillRect(x,y,w,4);c.fillStyle=b.hp/b.maxHp>.5?'#8fdc86':'#f18b5e';c.fillRect(x,y,w*Math.max(0,b.hp/b.maxHp),4)}
 function post(x,y,stone,h){
  if(stone){for(let j=0;j<3;j++)box(x,y-j*h/3,10,h/3,'#aca593','#716954','#454441');return}
  box(x,y,6,h-6,'#ac8658','#88552d','#50321e')
@@ -1193,10 +1264,12 @@ function post(x,y,stone,h){
 function angle(t){return (Math.round((t||0)*4/pi)+rot*2+5)%8}
 function mob(e,dead){
  let key=e.skin||skins[w.arch],f=pack.frames[key],size=e.role?112:e.raised?76:e.boss?164:w.count<=12?110:w.type==='Mass'?64:82
+ if(e.arch==='giant')size*=1.45;else if(e.arch==='warlord')size*=1.18
  let frame=dead?f[0]+Math.min(f[1]-1,Math.floor((1-e.life/e.total)*f[1])):Math.floor(tick*.6+e.id)%f[0]
  oval(0,0,size*.14,size*.062,'#090b0b80')
  if(e.boss&&!dead)bossAura()
  if(dead)c.globalAlpha*=Math.max(0,e.life/e.total*.68)
+ if(!dead&&e.arch==='wraith'&&!litAt(e)&&!holyAt(e))c.globalAlpha*=.55
  c.drawImage(images[key],angle(e.dir)*128,frame*128,128,128,-size/2,-size*94/128,size,size)
  if(!dead){
  if(e.boss)c.shadowBlur=0
@@ -1205,6 +1278,25 @@ function mob(e,dead){
  if(e.trait==='heal')poly([[-5,-size*.51],[5,-size*.51],[0,-size*.51],[0,-size*.51-5],[0,-size*.51+5]],null,'#95ff93',2)
  if(e.trait==='fury'&&e.hp<e.max*.5)oval(0,0,14,6,'#ff451999')
  if(e.role){diamond(0,-size*.54,6,escortTypes[e.role][3],'#201c16')}
+  if(e.arch==='shieldman'){c.save();c.strokeStyle=e.crossfire>tick?'#ff8b76':'#ffe2a0';c.lineWidth=2.2;c.beginPath();c.arc(0,-size*.28,size*.23,-1.15,1.15);c.stroke();c.restore()}
+  if(e.arch==='warlord'){diamond(0,-size*.68,8,'#ffb347','#fff0b3');poly([[-6,-size*.68],[0,-size*.68-8],[6,-size*.68]],null,'#fff0b3',1.6)}
+  if(e.arch==='necromancer')diamond(0,-size*.62,6,'#a26bff','#ead9ff')
+  if(e.arch==='lighteater')oval(0,-size*.55,10,6,'#4b2c7acc')
+  if(e.arch==='regenerator'){c.save();c.strokeStyle='#8fe38a';c.lineWidth=2.2;c.beginPath();c.moveTo(-4,-size*.62);c.lineTo(4,-size*.62);c.moveTo(0,-size*.62-5);c.lineTo(0,-size*.62+5);c.stroke();c.restore()}
+  if(e.arch==='soulthief'&&!e.soul)diamond(0,-size*.58,4.5,'#a78bfa','#efe6ff')
+  if(e.arch==='cursedone'){c.save();c.strokeStyle='#b37bff88';c.lineWidth=1.8;c.beginPath();c.arc(0,-size*.28,size*.22,0,2*pi);c.stroke();c.restore()}
+  if(e.arch==='flyer'){c.save();c.strokeStyle='#d8e6ffaa';c.lineWidth=1.8;c.beginPath();c.moveTo(-size*.2,-size*.36);c.quadraticCurveTo(-size*.42,-size*.54,-size*.46,-size*.32);c.moveTo(size*.2,-size*.36);c.quadraticCurveTo(size*.42,-size*.54,size*.46,-size*.32);c.stroke();c.restore()}
+  if(e.arch==='wallbreak'&&!e.breachTarget)diamond(0,-size*.58,4,'#ff9d5c','#fff0d6')
+  if(e.arch==='digger'&&e.tunnelTarget){c.save();c.strokeStyle='#8ed6ff';c.setLineDash([4,4]);c.lineWidth=1.6;c.beginPath();c.arc(0,-size*.3,size*.25,-1.5,1.5);c.stroke();c.restore()}
+  if(e.breachTarget&&e.hp>0){
+   let p=.55+.45*Math.sin(clock*12)
+   c.save();c.globalAlpha=.9
+   if(tick<e.breachReady)poly([[0,-size*.66],[0,-size*.82]],null,'#ffd27a',2.4)
+   else poly([[0,-size*.62],[0,-size*.86]],null,'#ff7a55',2.4)
+   diamond(0,-size*.62,5*p,'#ff8a5e','#fff2c9')
+   c.restore()
+  }
+  if(e.soul){c.save();c.globalCompositeOperation='lighter';light(0,-size*.74,34,'#9fe8ff99');oval(0,-size*.74,6+2*Math.sin(clock*6),8,'#d8f7ff');oval(0,-size*.76,3,5,'#ffffff');c.restore()}
  if(e.guarded>tick)diamond(0,0,14,null,'#ffe18e')
  if(e.shield>0){oval(0,-size*.21,size*.18,size*.27,'#63acff3a');c.strokeStyle='#89ccf8';c.stroke()}
  statuses(e,size)
@@ -1246,7 +1338,15 @@ function pathHints(plan){
  for(let j=1;j<points.length-1;j+=3){
  let [x,y]=points[j],[u,v]=points[j+1]
  c.save();c.translate(x,y);c.rotate(Math.atan2(v-y,u-x));c.scale(Z,Z);poly([[-5,-6],[4,0],[-5,6]],null,blocked?'#ff634e':'#ffe6a9',2.8);c.restore()
+  }
  }
+ if(w.soulReturn){
+  for(let a of entries){
+   let i=center,points=[],d=exitField(a.i),n=0
+   while(i!==a.i&&n++<L){points.push(surface(xy(i)));i=toward(i,d)}
+   points.push(surface(xy(a.i)))
+   c.setLineDash([4*Z,7*Z]);c.lineDashOffset=clock*12;poly(points,null,'#8fe8ffaa',1.9*Z);c.setLineDash([])
+  }
  }
 }
 let backdrop=document.createElement('canvas'),cached='',miniTime=-1
@@ -1322,11 +1422,27 @@ function draw(){
  else mob(o,kind==='death')
  c.restore()
  }
+ for(let e of units)if(e.hp>0&&!e.out&&e.soul&&e.returnGate){
+  let [sx,sy]=surface(e),[gx,gy]=surface(xy(e.returnGate.i))
+  c.save();c.lineWidth=1.6*Z;c.strokeStyle='#8fe8ff88';c.setLineDash([5*Z,8*Z]);c.lineDashOffset=-clock*14;c.beginPath();c.moveTo(sx,sy-14*Z);c.lineTo(gx,gy);c.stroke();c.restore()
+ }
+ for(let e of units)if(e.hp>0&&!e.out&&e.breachTarget&&S.board[e.breachTarget]){
+  let [x,y]=surface(S.board[e.breachTarget]),p=.5+.5*Math.sin(clock*11)
+  c.save();c.globalCompositeOperation='lighter';oval(x,y-10*Z,24*Z*p,12*Z*p,'#ff5a3a22');c.strokeStyle='#ff8a66cc';c.lineWidth=2*Z;c.beginPath();c.ellipse(x,y-10*Z,24*Z*(.7+.3*p),12*Z*(.7+.3*p),0,0,2*pi);c.stroke();diamond(x,y-22*Z,6*Z*p,'#ff6b4a','#ffe3b0');c.restore()
+ }
+ for(let e of units)if(e.hp>0&&!e.out&&e.tunnelTarget){
+  let [x,y]=surface(e.tunnelTarget),[sx,sy]=surface(e)
+  c.save();c.strokeStyle='#8ed6ffaa';c.setLineDash([4*Z,5*Z]);c.lineWidth=1.5*Z;c.beginPath();c.moveTo(sx,sy-8*Z);c.lineTo(x,y);c.stroke();c.setLineDash([]);c.beginPath();c.ellipse(x,y,15*Z,8*Z,0,0,2*pi);c.stroke();diamond(x,y-12*Z,5*Z,'#bdeaff','#ffffff');c.restore()
+ }
+ for(let b of board())if((b.k<2||b.k===20)&&b.maxHp&&b.hp<b.maxHp){
+  let [x,y]=surface(b);c.save();c.fillStyle='#1b1510';c.fillRect(x-14*Z,y-42*Z,28*Z,5*Z);c.fillStyle=b.hp/b.maxHp>.5?'#8fdc86':'#f18b5e';c.fillRect(x-14*Z,y-42*Z,28*Z*Math.max(0,b.hp/b.maxHp),5*Z);c.restore()
+ }
  
  c.globalCompositeOperation='lighter'
- for(let b of [...board(),{...xy(center),k:7}])if([3,4,7].includes(b.k)){
- let [x,y]=surface(b),r=b.k===7?178:b.k===4?131:99
- light(x,y-20*Z,(r+5*Math.sin(clock*9+x))*Z,'rgba(255,132,34,'+(.11+dark*.16)+')')
+ for(let b of [...board(),{...xy(center),k:7}])if([3,4,7,21].includes(b.k)&&!(b.outUntil>tick)){
+ let [x,y]=surface(b),r=b.k===7?178:b.k===21?162:b.k===4?131:99
+ let col=b.k===21?'rgba(150,210,255,':'rgba(255,132,34,'
+ light(x,y-20*Z,(r+5*Math.sin(clock*9+x))*Z,col+(.11+dark*.22)+')')
  }
  for(let i=0;i<(lightMode?1:6);i++){
  let x=((clock*9+i*381)%(W+500))-250,y=H*(.5+.45*Math.sin(i*72))
@@ -1376,6 +1492,9 @@ function draw(){
  let vignette=c.createRadialGradient(W/2,H/2,H*.22,W/2,H/2,Math.hypot(W,H)*.55);vignette.addColorStop(0,'#06131600');vignette.addColorStop(1,'#02080bcc');c.fillStyle=vignette;c.fillRect(0,0,W,H)
  let plan=tool<0?null:plannedBuild()
  if(guide&&S.phase==='prep')pathHints(plan)
+ if(gatePreview&&gatePreview.field){
+  for(let a of entries){let i=a.i,points=[],d=gatePreview.field,n=0;while(i!==center&&n++<L){points.push(surface(xy(i)));i=toward(i,d)}points.push(project(xy(center)));c.setLineDash([5*Z,6*Z]);c.lineDashOffset=-clock*20;poly(points,null,'#9fe8ffcc',2*Z);c.setLineDash([])}
+ }
  if(tool>=0)for(let i of preview){
  let ok=plan.has(i);tile(i,ok?'#83fd9555':'#ff534855',ok?'#c9ffb5':'#ff917d')
  if(isTower()){
@@ -1398,8 +1517,17 @@ function miniMap(){
  if(guide&&S.phase==='prep'){let i=a.i;while(i!==center){let q=xy(i);mc.fillStyle='#ecba6eaa';mc.fillRect(q.x*4+1,q.y*4+1,2,2);i=toward(i,field)}}
  }
  for(let i of Object.keys(S.hills||{})){let p=xy(+i);mc.fillStyle='#9da861';mc.fillRect(p.x*4,p.y*4,4,4)}
- for(let b of board()){mc.fillStyle=b.g?'#72f6ff':'#bca77d';mc.fillRect(b.x*4,b.y*4,4,4)}
- for(let e of units){mc.fillStyle='#ff5948';mc.fillRect(e.x*4,e.y*4,4,4)}
+ for(let b of board()){
+  mc.fillStyle=b.g?'#72f6ff':b.k===20?(b.open?'#9fe8ff':'#ffc36d'):b.k===21?'#c7ecff':b.k===22?'#d0ab6a':b.k>=3?'#e7cf9b':'#bca77d'
+  mc.fillRect(b.x*4,b.y*4,4,4)
+  if([3,4,21].includes(b.k)&&b.outUntil>tick){mc.fillStyle='#141820';mc.fillRect(b.x*4,b.y*4,4,4);mc.fillStyle='#8a7a94';mc.fillRect(b.x*4+1,b.y*4+1,2,2)}
+ }
+ for(let e of units){
+  mc.fillStyle=e.soul?'#7fe8ff':e.breachTarget?'#ffb347':e.arch==='giant'||e.arch==='wallbreak'?'#ff9a3c':e.arch==='soulthief'?'#b7a6ff':'#ff5948'
+  mc.fillRect(e.x*4,e.y*4,4,4)
+  if(e.soul)mc.fillRect(e.x*4+1,e.y*4+1,2,2)
+ }
+ for(let e of units)if(e.breachTarget&&S.board[e.breachTarget]){let b=S.board[e.breachTarget];mc.fillStyle='#ffd36e';mc.fillRect(b.x*4-2,b.y*4-2,8,8)}
  diamond(2*N,2*N,10,'#ffda83','#fff',mc)
  for(let e of units)if(e.boss)diamond(e.x*4+2,e.y*4+2,12+3*Math.sin(clock*4),'#ff3e1b','#ffe298',mc)
  let a=[[0,0],[W,0],[W,H],[0,H],[0,0]].map(([x,y])=>{let p=unproject(x,y);return [p.x*4+2,p.y*4+2]})
@@ -1409,14 +1537,14 @@ function miniMap(){
 const difficulties=[
  ['Лёгкая',.92,.93,'У врагов на 8% меньше здоровья и на 7% меньше скорости. Подходит для первого знакомства с Навью.'],
  ['Обычная',1.45,1.05,'Здоровье врагов ×1,45, скорость +5%. Заморозки и лечение обычные.'],
- ['Суровая',2.3,1.18,'Здоровье врагов растёт с ×2,3 в первую ночь до ×3,05 к 21-й, скорость — с +18% до +29%. Заморозки и лечение врагов сильнее на 40%.'],
- ['Динамическая',1,1,'Здоровье врагов от ×1,05 до ×2,0 в зависимости от потерь: старт ×1,25. После ночи без потерь оно растёт на 6 п. п. Потеря 1–3 ед. здоровья снижает его на 8 п. п., от 4 ед. — на 15. Скорость врагов +6%.']
+ ['Суровая',1.45,1.05,'Здоровье врагов растёт с ×1,45 в первую ночь до ×1,7 к 21-й, скорость — с +5% до +10%. Заморозки и лечение врагов сильнее на 25%.'],
+ ['Динамическая',1,1,'Бюджет угрозы мягко меняет здоровье в пределах ×1,05–×1,30, а главное — состав будущих волн: после ночей без потерь враги становятся тяжелее и разнообразнее, после тяжёлых потерь — проще. Шкала растёт на 6 п. п. за ночь без потерь, теряет 8 п. п. при потере 1–3 ед. здоровья и 15 п. п. при более тяжёлых потерях. Диапазон от −20 до 75. Скорость врагов +6%.']
 ]
 function difficulty(){return S.difficulty??1}
 function pressure(){return pressureAt()}
 function hardRamp(){return Math.min(1,(S.wave-1)/20)}
-function pressureAt(){let d=difficulty();return d===3?1.25+(S.pressure||0)/100:d===2?2.3+.75*hardRamp():difficulties[d][1]}
-function speedAt(){let d=difficulty();return d===3?1.06:d===2?1.18+.11*hardRamp():difficulties[d][2]}
+function pressureAt(){let d=difficulty();return d===3?1.1+(S.pressure||0)/400:d===2?1.45+.25*hardRamp():difficulties[d][1]}
+function speedAt(){let d=difficulty();return d===3?1.06:d===2?1.05+.05*hardRamp():difficulties[d][2]}
 let beforeNight=30
 function adjustPressure(){
  if(difficulty()!==3||bonus(S.wave))return
@@ -1500,6 +1628,29 @@ const variants={
 const traits={sprint:'Рывок каждые 5 с',plate:'+35 брони',ward:'Щит 40%',heal:'Лечение группы',loot:'Серебро ×3',fury:'Скорость +50% при здоровье ниже половины'}
 function planWave(){
  if(w.type==='Boss')return
+ let sc=w.scenario
+ if(sc){
+  w.formation=sc.name;w.advice=sc.advice;w.schedule=[];w.roster=[]
+  let specs=sc.groups
+  let counts=specs.map(([fraction])=>Math.max(1,Math.round(w.count*fraction)))
+  let total=counts.reduce((a,b)=>a+b,0)
+  let maxI=counts.indexOf(Math.max(...counts))
+  counts[maxI]=Math.max(1,counts[maxI]+w.count-total)
+  specs.forEach(([fraction,arch,hp,pace,trait,front,atSec,span],index)=>{
+   let n=counts[index]
+   arch??='thrall'
+   let side=front<0?entries:[entries[front%entries.length]]
+   let group={arch,hp:Math.max(.1,Math.round(w.hp*hp*100)/100),pace,trait,side,n,atSec}
+   w.roster.push(group)
+   let batch=clamp(Math.floor(n/5),1,12)
+   for(let j=0;j<n;j++){
+    let t=1+Math.round(20*(atSec+Math.floor(j/batch)*batch*span/n))
+    w.schedule.push({t,group,gate:side[j%side.length],lane:Math.floor(j/side.length)})
+   }
+  })
+  w.schedule.sort((a,b)=>a.t-b.t)
+  return
+ }
  let form=formations[S.wave]
  if(!form){let keys=Object.keys(patterns);form=keys[(S.wave*7+Math.floor(((S.variant||0)>>>0)/3571))%keys.length]}
  if(S.wave>6&&S.variant&&variants[form]){
@@ -1528,16 +1679,548 @@ function waveDetails(){
  let parts='<p>'+difficulties[difficulty()][0]+' · здоровье '+Math.round(pressure()*100)+'%</p>'
  if(w.horde)parts+='<p><small>Орда ×'+HORDE_MULTIPLIER+': одновременно на поле до '+MAX_ACTIVE_ENEMIES+' врагов, новые пачки выходят по мере гибели. Здоровье, опыт и серебро каждого врага уменьшены в '+HORDE_MULTIPLIER+' раз, суммарная сила волны прежняя.</small></p>'
  if(!w.roster)return parts
- return parts+'<h3>'+w.formation+'</h3><p>'+w.advice+'</p>'+w.roster.map(g=>
- '<p><b>'+g.atSec+' с · '+names[g.arch]+' × '+g.n+'</b><br><small>'+g.side.map(a=>sides[a.side]).join(' / ')+' · '+(Math.round(g.hp*100)/100)+' ОЗ · '+(g.pace*w.speed).toFixed(1)+' кл/с · '+armorNames[armorByArch[g.arch]].split(' — ')[1]+(g.trait?'<br>'+traits[g.trait]:'')+'</small></p>').join('')
+ let sc=w.scenario
+ let classes=sc?[...new Set(sc.groups.map(g=>names[g[1]]))].join(', '):''
+ let scMore=''
+ if(sc){
+  scMore='<p><small>Направления · '+[...new Set(entries.map(a=>sides[a.side]))].join(' / ')+' · примерное количество '+w.count+' · бюджет угрозы '+w.threatBudget+'</small></p>'
+  scMore+='<p><small>Основные классы · '+classes+'</small></p>'
+  scMore+='<p><b>Особые правила ·</b> '+sc.desc+'</p>'
+  scMore+='<p><b>Совет ·</b> '+sc.advice+'</p>'
+  scMore+='<p><b>Противодействие ·</b> '+sc.counter+'</p>'
+  if(sc.soulReturn)scMore+='<p style="color:#9fe8ff"><b>Похищение душ · '+soulRuleTitle(sc.soulReturn)+'</b><br><small>'+soulRuleText(sc.soulReturn)+' Душекрад получает +25% скорости и +30% сопротивления замедлению; жизнь снимается только после его выхода с душой за пределы карты. Убийство душекрада возвращает душу в святилище.</small></p>'
+  if(sc.id==='fog')scMore+='<p><small>Чёрный туман · дальность стрельбы −1 клетка, источники света слабее на 22%.</small></p>'
+ }
+ return parts+scMore+'<h3>'+w.formation+'</h3><p>'+w.advice+'</p>'+w.roster.map(g=>
+ '<p><b>'+g.atSec+' с · '+names[g.arch]+' × '+g.n+'</b><br><small>'+g.side.map(a=>sides[a.side]).join(' / ')+' · '+(Math.round(g.hp*100)/100)+' ОЗ · '+(g.pace*w.speed).toFixed(1)+' кл/с · '+armorNames[armorByArch[g.arch]].split(' — ')[1]+(g.trait?'<br>'+traits[g.trait]:'')+(TACTIC_ARCH[g.arch]?'<br>'+TACTIC_ARCH[g.arch].desc:'')+'</small></p>').join('')
 }
 function specialTick(e){
- if(e.trait==='heal'&&tick%40===0&&!(e.frozen>tick)){
+ if(e.trait==='heal'&&!holyAt(e)&&tick%40===0&&!(e.frozen>tick)){
  let healed=0,power=w.horde?HORDE_DAMAGE_SCALE:1
  nearby(e,2.4,o=>{
  if(o!==e&&o.hp<o.max&&healed<6){healed++;o.hp=Math.min(o.max,o.hp+o.max*.09*power)}
  })
  if(healed)burst(e,'#84fa90',2.4)
+ }
+}
+
+// Tactical Maze Update: new enemy archetypes, night scenarios, gates,
+// soul-theft return routes, siege decisions, and shared tactical lighting.
+// Everything here builds on the existing simulation instead of replacing it.
+
+const TACTIC_ARCH={
+ thrall:{cost:1.05,desc:'Быстрый упырь: рвётся вперёд и обгоняет основную массу.'},
+ swarm:{cost:.8,desc:'Массовая единица, гибнет от урона по площади.'},
+ husk:{cost:1,desc:'Основная масса орды. Идёт по построенному лабиринту.'},
+ knight:{cost:1.9,armorPlus:15,desc:'Костяной воин в тяжёлой броне: физические атаки слабее.'},
+ marauder:{cost:1.2,desc:'Быстрый волколак: спешит к святилищу короткими рывками.'},
+ cultist:{cost:1.7,desc:'Ведунья лечит соседей; не давайте им собираться вместе.'},
+ brute:{cost:2.4,desc:'Леший: много здоровья и ярость при низком здоровье.'},
+ spider:{cost:1.1,desc:'Кикимора: быстрая и многочисленная.'},
+ bat:{cost:1,desc:'Ночной дух: летит над землёй и обходит стены.'},
+ wisp:{cost:1.4,desc:'Стуженица: щит 40% и замедление холода.'},
+ gargoyle:{cost:2,desc:'Змеи: крепкая броня и магия.'},
+ goblin:{cost:.8,desc:'Гонец: быстрый, приносит дополнительное серебро.'},
+ grave:{cost:1.6,desc:'Проклятая могила: лечит свиту.'},
+ shieldman:{cost:2.3,armorPlus:30,desc:'Щитоносец. Фронтальные удары ослаблены, тыл и фланги — нет. Защищает идущих следом.'},
+ wallbreak:{cost:2.8,armorPlus:10,desc:'Стенолом. Оценивает выгоду пролома: готовится к удару, бьёт выбранную стену и пересчитывает путь.'},
+ wraith:{cost:2.3,desc:'Бесплотный. В темноте защищён и не виден обычным стрелкам; периодом проходит сквозь стену. Свет и высота раскрывают его.'},
+ necromancer:{cost:2.6,desc:'Волхв Нави: поднимает ограниченное число павших. Священный огонь подавляет воскрешение.'},
+ digger:{cost:2,desc:'Землерой: заранее обозначает выход короткого туннеля и переводит по нему себя и соседей.'},
+ flyer:{cost:1.8,desc:'Крылатый: игнорирует лабиринт и летит к сердцу напрямую. Уязвим для лучников на высоте.'},
+ soulthief:{cost:2.6,desc:'Душекрад: доходит до святилища, похищает душу и бежит к вратам. Убитый возвращает душу.'},
+ lighteater:{cost:2.2,desc:'Поглотитель света: тушит ближайшие факелы, костры и священный огонь. В темноте его жертвы беззащитнее.'},
+ cursedone:{cost:1.8,desc:'Проклятый: после гибели повреждает стены и ворота рядом.'},
+ warlord:{cost:2.8,armorPlus:20,desc:'Вожак орды: усиливает соседних врагов — они быстрее и слабее получают урон.'},
+ regenerator:{cost:2,armorPlus:12,desc:'Регенератор: восстанавливает здоровье в темноте. Свет и священный огонь прекращают регенерацию.'},
+ giant:{cost:4.6,armorPlus:50,desc:'Исполин: медленный осадный великан. Оценивает короткий пролом и сносит выбранное укрепление.'}
+}
+const NEW_ARCH_DEFS={
+ shieldman:['Щитоносцы','goblin_elite_runner',2,'physical shield'],
+ wallbreak:['Стеноломы','goblin_runner',1,'siege'],
+ wraith:['Бесплотные','wyvern_water',4,'ghost'],
+ necromancer:['Волхвы Нави','skeleton_mage',1,'necromancer'],
+ digger:['Землерои','antlion_small',0,'digger'],
+ flyer:['Крылатые','wyvern_air',0,'flyer'],
+ soulthief:['Душекрады','skeleton',1,'soulthief'],
+ lighteater:['Поглотители света','wyvern_fire',4,'lighteater'],
+ cursedone:['Проклятые','skeleton_weak',1,'cursed'],
+ warlord:['Вожаки орды','skeleton_archer',2,'warlord'],
+ regenerator:['Регенераторы','zombie',1,'regenerator'],
+ giant:['Исполины','goblin_elite_runner',2,'giant']
+}
+for(let [arch,[name,skin,armor]] of Object.entries(NEW_ARCH_DEFS)){
+ names[arch]=name;skins[arch]=skin;armorByArch[arch]=armor
+ bestiary[arch]=[name,'Навь','Normal Mass Champion Challenge']
+}
+names.knight='Костяные воины'
+bestiary.knight[0]='Костяной воин'
+Object.assign(traits,{
+ hunt:'Атакует защитников',
+ shield:'Щит: фронт −45%, тыл +35%',
+ ghost:'Бесплотный: тьма защищает',
+ digger:'Землерой: короткий туннель',
+ soulthief:'Душекрад: похищает душу',
+ lighteater:'Тушит источники света',
+ cursed:'При гибели рушит стены',
+ warlord:'Усиливает соседей',
+ regenerator:'Регенерация в темноте',
+ giant:'Исполин: осадный великан'
+})
+
+// ---------- Shared tactical lighting ----------
+const lightMap=new Float32Array(L),holyMap=new Uint8Array(L)
+let lightMapDirty=true,lightMapStamp=-1
+const LIGHT_RADIUS={3:3.5,4:5.2,21:6.4}
+function updateLightMap(){
+ lightMap.fill(0);holyMap.fill(0)
+ const add=(cx,cy,r,strength,holy)=>{
+  let x0=Math.max(0,Math.floor(cx-r)),x1=Math.min(N-1,Math.ceil(cx+r)),y0=Math.max(0,Math.floor(cy-r)),y1=Math.min(N-1,Math.ceil(cy+r))
+  for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
+   let d=Math.hypot(x-cx,y-cy);if(d>r)continue
+   let i=y*N+x,v=strength*(1-d/r)
+   if(v>lightMap[i])lightMap[i]=v
+   if(holy)holyMap[i]=1
+  }
+ }
+ add(M,M,5,1,false)
+ for(let b of board()){
+  if(!(b.k===3||b.k===4||b.k===21))continue
+  if(b.outUntil>tick)continue
+  let r=LIGHT_RADIUS[b.k]*(w?.scenario?.lightPenalty||1)
+  add(b.x,b.y,r,b.k===21?1:1,b.k===21)
+ }
+ if(typeof sunField!=='undefined'&&sunField?.until>tick)add(sunField.x,sunField.y,sunField.r,1,true)
+ lightMapDirty=false;lightMapStamp=tick
+}
+function litCell(i){
+ if(S.phase!=='fight')return true
+ if(lightMapDirty)updateLightMap()
+ return (lightMap[i]||0)>=.25
+}
+function litAt(p){let i=at(p);return i<0||litCell(i)}
+function holyCell(i){
+ if(S.phase!=='fight')return false
+ if(lightMapDirty)updateLightMap()
+ return !!holyMap[i]
+}
+function holyAt(p){let i=at(p);return i>=0&&holyCell(i)}
+function canSeeStealth(b,e){return high(b.i)||litAt(e)||holyAt(e)}
+function lightSourceActive(b){return (b.k===3||b.k===4||b.k===21)&&!(b.outUntil>tick)}
+
+// ---------- Navigation caches, gates and wall durability ----------
+const exitFields=new Map()
+let lenField=null,gatePreview=null,lastGateMessage=0,routeHoldField=null,routeHoldUntil=0
+function pathLengthField(){
+ if(lenField)return lenField
+ let d=new Int32Array(L).fill(-1),q=new Int32Array(L),h=0,t=0
+ d[center]=0;q[t++]=center
+ while(h<t){
+  let i=q[h++]
+  for(let j of neighbors[i]){
+   if(d[j]>=0)continue
+   let b=S.board[j]
+   if(b&&(b.k<2||closedGate(j)))continue
+   d[j]=d[i]+1;q[t++]=j
+  }
+ }
+ lenField=d;return d
+}
+function pathLen(i){return pathLengthField()[i]}
+function exitField(i){
+ if(!exitFields.has(i))exitFields.set(i,flow(undefined,undefined,i))
+ return exitFields.get(i)
+}
+function clearNavCaches(){exitFields.clear();lenField=null;gatePreview=null}
+function refreshNav(){
+ routeHoldField=null;routeHoldUntil=0
+ clearNavCaches();field=flow();lightMapDirty=true
+ if(typeof previewSource!=='undefined'){previewSource=null;previewKey=null;previewField=null}
+}
+function closedGate(i){let b=S.board[i];return !!b&&b.k===20&&!b.open}
+function gateLimit(){return 6}
+function holyLimit(){return 2+Math.floor(S.wave/10)}
+function spikeLimit(){return 3+Math.floor(S.wave/12)}
+function wallMaxHp(b){
+ if(!b)return 0
+ if(b.k===20)return 160
+ if(b.k===0)return 24
+ if(b.k===1)return 88
+ return 0
+}
+function ensureWallHp(b){
+ if(b&&wallMaxHp(b)>0){
+  if(b.maxHp==null)b.maxHp=wallMaxHp(b)
+  if(b.hp==null)b.hp=b.maxHp
+ }
+ return b
+}
+function wallHpNow(b){ensureWallHp(b);return b?b.hp:0}
+function destroyBarrier(i){
+ let b=S.board[i];if(!b)return false
+ delete S.board[i];delete broken[i]
+ refreshNav()
+ sound('stone_open',.9,1.4,'breach',150)
+ fx.push({x:b.x,y:b.y,kind:'burst',color:'#f9ba72',life:.45,total:.45})
+ update()
+ return true
+}
+function damageWall(b,dmg){
+ if(!b)return
+ ensureWallHp(b)
+ if(!(b.hp>0))return
+ b.hp=Math.max(0,b.hp-dmg)
+ if(b.hp<=0)destroyBarrier(b.i)
+}
+function repairCost(b){
+ if(!b||!(b.k<2||b.k===20))return 0
+ ensureWallHp(b)
+ let missing=Math.max(0,1-b.hp/b.maxHp)
+ if(missing<=0)return 0
+ let base=b.k===20?prices[20]:b.k===1?prices[1]:prices[0]
+ return Math.max(1,Math.ceil(missing*base*3))
+}
+function repairStructure(i){
+ let b=S.board[i];if(!b||!(b.k<2||b.k===20))return
+ ensureWallHp(b);let cost=repairCost(b)
+ if(!cost||cost>S.gold)return
+ S.gold-=cost;b.hp=b.maxHp;refreshNav();save();update();inspect(i)
+ notify('Укрепление восстановлено · −'+cost+' ср.')
+}
+function gatePreviewFor(i){
+ let b=S.board[i];if(!b||b.k!==20)return null
+ b.open=!b.open;let f=flow();b.open=!b.open
+ return {i,field:f,open:!b.open}
+}
+function toggleGate(i){
+ let b=S.board[i];if(!b||b.k!==20||moving>=0)return
+ if(fight()){
+  if(b.switchAt>tick){notify('Ворота перезаряжаются · '+Math.ceil((b.switchAt-tick)/20)+' с');return}
+  if((b.toggles||0)>=6){notify('Ворота уже перегружены этой ночью');return}
+ }
+ b.open=!b.open
+ let oldField=field
+ if(fight()){
+  b.switchAt=tick+600;b.toggles=(b.toggles||0)+1
+  for(let k in broken)delete broken[k]
+ }
+ refreshNav();updateLightMap()
+ if(fight()){routeHoldField=oldField;routeHoldUntil=tick+30}
+ if(day())save()
+ sound('stone_open',.5,1.05,'gate',160)
+ notify(b.open?'Ворота открыты · путь перестроен':'Ворота закрыты · орда ищет обход')
+ update();if(pop&&!pop.hidden)inspect(i)
+}
+
+// ---------- Scenario and threat budget ----------
+const THREAT_B0=560,THREAT_P=1.25
+function threatBudget(wave){return THREAT_B0*Math.pow(Math.max(1,wave),THREAT_P)}
+const TYPE_THREAT={Normal:1,Mass:1.2,Air:1,Champion:1.2,Challenge:1.45,Bonus:.78}
+const SOUL_RETURN={4:'same',14:'opposite',21:'nearest'}
+const SOUL_RETURN_INFO={
+ same:['К вратам появления','Душекрад возвращается тем же маршрутом, откуда пришёл.'],
+ opposite:['Через противоположные врата','Душекрад уходит к вратам на другой стороне карты.'],
+ nearest:['Через ближайшие врата','Душекрад выбирает ближайший выход.'],
+ split:['Разными выходами','Часть орды уходит через разные врата: перекройте несколько направлений.']
+}
+const SCENARIO_DEFS={
+ horde:{name:'Нашествие',desc:'Огромная обычная орда: много мертвецов и упырей, без особых затей.',advice:'Стройте длинный коридор, ставьте огонь и площадь у входа.',counter:'Огонь, площадь и заморозка хорошо чистят плотные группы.',fronts:2,groups:[[.46,'husk',1,1,null,-1,0,9],[.3,'thrall',.9,1.05,null,-1,5,6],[.24,'swarm',.75,1.2,null,-1,11,4]]},
+ double:{name:'Двойной фронт',desc:'Орда входит с двух противоположных направлений и делит оборону.',advice:'Держите оба входа под наблюдением и не отдавайте все башни одному коридору.',counter:'Заморозка и ауры у обоих входов; ворота помогут перенаправить поток.',fronts:2,groups:[[.3,'knight',1,1,null,0,0,9],[.25,'husk',1,1,null,1,0,9],[.25,'marauder',.85,1.1,null,0,5,6],[.2,'thrall',1,1.1,null,1,6,5]]},
+ rush:{name:'Прорыв',desc:'Быстрые отряды мчатся к святилищу, не давая времени на перестрелку.',advice:'Замедление важнее урона: ставьте мороз и вихрь ближе к входу.',counter:'Мороз, вихри и ловушки; огонь по площади добивает хвост.',fronts:2,groups:[[.32,'marauder',1,1.1,'sprint',0,0,5],[.28,'thrall',1,1.08,null,1,0,5],[.2,'spider',.85,1.1,null,0,5,4],[.2,'bat',.8,1.15,null,1,7,4]]},
+ souls:{name:'Похищение',desc:'Душекрады доходят до святилища и уносят души к вратам. Пока душекрад жив, душа потеряна.',advice:'Не пропускайте душекрадов к центру; перекройте обратный маршрут и держите свет.',counter:'Убивайте душекрадов до выхода или ставьте ворота на их пути. Свет раскрывает бесплотных.',fronts:2,groups:[[.48,'husk',1,1,null,-1,0,9],[.3,'thrall',1,1.05,null,-1,5,6],[.212,'swarm',.8,1.15,null,-1,10,4],[.008,'soulthief',1.35,1.12,null,-1,3,6]]},
+ siege:{name:'Осада',desc:'Стеноломы и бронированные воины ищут короткий пролом. Щитоносцы прикрывают строй.',advice:'Делайте стены крепче и ставьте рогатки у ожидаемых проломов; не полагайтесь на одну тонкую перегородку.',counter:'Толстые стены, рогатки и огонь по стеноломам; ремонтируйте проломы.',fronts:2,groups:[[.32,'knight',1,1,null,-1,0,9],[.23,'brute',1,.94,null,-1,4,8],[.18,'shieldman',1,1.06,null,-1,7,7],[.17,'husk',1,.9,null,-1,11,6],[.02,'wallbreak',1.25,1.12,null,-1,2,6],[.08,'digger',1.05,.98,null,-1,3,7]]},
+ fog:{name:'Чёрный туман',desc:'Густая мгла укорачивает дальность стрельбы и скрывает бесплотных. Освещённые участки снова становятся опорой.',advice:'Расставьте факелы и костры вдоль маршрута, а стрелков поднимите на высоту.',counter:'Свет, высота и священный огонь; туман не мешает ближней заморозке и вихрям.',fronts:2,rangePenalty:1,lightPenalty:.78,groups:[[.38,'thrall',1,1.08,null,-1,0,8],[.28,'husk',1,1,null,-1,5,8],[.18,'bat',.85,1.15,null,-1,9,5],[.09,'wraith',1.25,.95,null,-1,4,6],[.07,'lighteater',1.05,1.02,null,-1,2,6]]},
+ revive:{name:'Воскрешение',desc:'Волхвы Нави поднимают павших. Пока волхвы живы, бой не заканчивается.',advice:'Убивайте волхвов первыми и освещайте место боя священным огнём.',counter:'Сосредоточенный урон, яд, священный огонь (подавляет подъём).',fronts:2,groups:[[.42,'husk',1,1,null,-1,0,10],[.25,'knight',1,1,null,-1,4,8],[.22,'cultist',1,1,null,-1,7,7],[.09,'regenerator',1.05,.93,null,-1,3,7],[.02,'necromancer',1.5,.85,null,-1,2,8]]},
+ golden:{name:'Золотая ночь',desc:'Бонусное испытание: золотые гонцы и лёгкая орда. Пропущенные враги не отнимают души.',advice:'Не тратьте лишние силы: повесьте мороз у входа и снимайте добычу.',counter:'Любой урон по площади; ловушки и быстрые башни у входа.',fronts:2,bonus:true,groups:[[.4,'goblin',1,1.1,'loot',-1,0,7],[.3,'thrall',.9,1.05,'loot',-1,4,6],[.2,'swarm',.75,1.15,'loot',-1,9,4],[.1,'wisp',1.05,1,'loot',-1,5,5]]},
+ surge:{name:'Три прилива',desc:'Три последовательные орды разного состава с паузами: сначала быстрая, затем плотная, затем тяжёлая.',advice:'Оставьте силу бога и заморозку на третий прилив.',counter:'Площадь, огонь и цепная молния; не тратьте всё на первый прилив.',fronts:2,groups:[[.34,'thrall',1,1.08,null,-1,0,1],[.34,'swarm',.8,1.12,null,-1,7,2],[.32,'brute',1.15,.95,null,-1,14,3]]},
+ hunt:{name:'Охота',desc:'Отдельные отряды охотников идут не только к святилищу: они атакуют лучников и на время лишают их выстрелов.',advice:'Держите охотников на расстоянии, прикрывайте башни заморозкой и огнём.',counter:'Мороз, огонь, аура и высота; убивайте охотников до подхода к постройкам.',fronts:2,groups:[[.32,'marauder',1,1.08,'hunt',-1,0,7],[.3,'thrall',1,1.05,null,-1,4,7],[.2,'spider',.9,1.05,'hunt',-1,8,5],[.18,'bat',.85,1.12,'hunt',-1,6,5]]},
+ eclipse:{name:'Затмение',desc:'Бесплотные и крылатые существа атакуют вместе. Бесплотные проходят сквозь стены и скрываются в темноте, крылатые летят над лабиринтом.',advice:'Свет раскрывает бесплотных, а лучники на высоте сбивают крылатых.',counter:'Факелы и священный огонь, высота, воздушные специализации; не стройте один узкий коридор.',fronts:2,groups:[[.34,'wraith',1.25,.95,null,-1,0,8],[.28,'flyer',1,.9,null,-1,0,8],[.22,'bat',.9,1.1,null,-1,6,5],[.16,'gargoyle',1,1,null,-1,8,5]]},
+ exodus:{name:'Великий исход',desc:'Душекрады возвращаются через разные врата. Похищенные души могут уйти сразу несколькими путями.',advice:'Перекрывайте обратные маршруты воротами и убивайте душекрадов до выхода.',counter:'Ворота на обратных маршрутах, свет и сосредоточенный урон; не оставляйте открытых врат.',fronts:4,groups:[[.32,'husk',1,1,null,-1,0,9],[.26,'thrall',1,1.05,null,-1,5,7],[.18,'knight',1,1,null,-1,4,8],[.12,'wraith',1.2,.95,null,-1,6,6],[.105,'bat',.85,1.15,null,-1,9,5],[.015,'soulthief',1.4,1.15,null,-1,2,7]]},
+ bloodmoon:{name:'Кровавая луна',desc:'Смешанная элитная орда: броня, вожаки, щитоносцы и быстрые отряды идут вместе.',advice:'Комбинируйте ауры, пробивающий урон и заморозку; вожаков убивайте первыми.',counter:'Огонь, яд, молния и пробивающие стрелы; разделяйте вожаков и строй.',fronts:2,groups:[[.22,'knight',1,1,null,-1,0,9],[.18,'brute',1,1,null,-1,4,8],[.16,'marauder',.9,1.1,'sprint',-1,7,6],[.14,'shieldman',1,1,null,-1,5,7],[.12,'husk',1,1,null,-1,10,6],[.07,'wraith',1.2,.95,null,-1,3,6],[.03,'warlord',1.4,.95,null,-1,1,9],[.08,'cursedone',1.05,1.02,null,-1,2,7]]},
+ giants:{name:'Ночь исполинов',desc:'Несколько крупных осадных исполинов идут вперемешку с ордой. Они медленно оценивают выгоду пролома и ломают выбранные укрепления.',advice:'Стройте дорогие каменные стены и рогатки, держите запас серебра на ремонт; не запирайте орду одним тонким кольцом.',counter:'Рогатки, прочные стены, ремонт и заморозка; огонь по площади добивает свиту.',fronts:1,groups:[[.3,'knight',1,1,null,-1,0,10],[.25,'husk',1,1,null,-1,5,9],[.2,'brute',1,1,null,-1,7,8],[.15,'shieldman',1,1,null,-1,4,8],[.007,'giant',1.8,.75,null,-1,3,8]]}
+}
+const NIGHT_SCENARIO_PLAN={1:'horde',2:'double',3:'rush',4:'souls',5:'siege',6:'golden',7:'double',9:'fog',11:'revive',12:'surge',13:'rush',14:'souls',15:'hunt',16:'golden',17:'siege',18:'eclipse',19:'double',21:'souls',22:'fog',23:'hunt',25:'surge',26:'golden',27:'siege',28:'exodus',29:'rush',31:'revive',32:'double',33:'eclipse',34:'surge',35:'giants',36:'golden',37:'fog',38:'exodus',39:'bloodmoon'}
+const BONUS_SCENARIOS={
+ 16:{name:'Убегающая орда',desc:'Бонусное испытание: быстрые гонцы и упыри бегут наперегонки к святилищу. Пропущенные враги не отнимают жизни.',advice:'Не тратьте лишние силы: заморозьте вход и снимайте добычу.',counter:'Мороз, вихрь и огонь у входа; любая быстрая башня.',fronts:2,groups:[[.4,'goblin',.8,1.2,'loot',-1,0,6],[.35,'thrall',.85,1.15,'sprint',-1,3,6],[.25,'spider',.8,1.25,'sprint',-1,7,4]]},
+ 26:{name:'Души на время',desc:'Бонусное испытание: особо быстрые враги и душекрад, чья похищенная душа через 12 секунд сама вернётся в святилище. Пропуск не отнимает жизни.',advice:'Убейте душекрада или дождитесь возврата души; сосредоточьтесь на быстрых целях.',counter:'Заморозка, вихри и быстрый урон; свет помогает видеть духов.',fronts:2,soulReturn:'same',groups:[[.34,'marauder',.9,1.2,'sprint',-1,0,6],[.3,'bat',.8,1.25,'sprint',-1,4,5],[.2,'thrall',.9,1.15,null,-1,7,5],[.157,'goblin',.85,1.2,'loot',-1,9,5],[.003,'soulthief',1.3,1.1,null,-1,2,6]]},
+ 36:{name:'Один могущественный монстр',desc:'Бонусное испытание: один исполин против всей обороны. Если он дойдёт до святилища, жизни не потеряются — но награда ускользнёт.',advice:'Сосредоточьте весь урон по площади по одной цели; рогатки и заморозка помогут.',counter:'Рогатки, яд, огонь и сосредоточенный залп.',fronts:1,single:true,groups:[[1,'giant',1.2,.65,null,-1,0,30]]}
+}
+const SCENARIO_IDS=Object.keys(SCENARIO_DEFS)
+const SCENARIO_UPGRADE={husk:'knight',thrall:'marauder',swarm:'wraith',spider:'shieldman',bat:'flyer',goblin:'lighteater',marauder:'wallbreak',brute:'giant'}
+const SCENARIO_DOWNGRADE={knight:'husk',marauder:'thrall',shieldman:'husk',wraith:'swarm',flyer:'bat',wallbreak:'thrall',giant:'brute',lighteater:'swarm'}
+function adaptScenarioGroups(groups){
+ if(difficulty()!==3)return groups
+ let p=S.pressure||0
+ if(Math.abs(p)<15)return groups
+ let map=p>0?SCENARIO_UPGRADE:SCENARIO_DOWNGRADE
+ let k=Math.min(.38,Math.abs(p)/160)
+ let out=[]
+ groups.forEach(g=>{
+  let [f,arch,hp,pace,trait,front,atSec,span]=g
+  let repl=map[arch]
+  if(!repl||f<.06){out.push([...g]);return}
+  let f2=Math.max(.01,Math.round(f*(1-k)*1000)/1000),f3=Math.max(.005,Math.round((f-f2)*1000)/1000)
+  out.push([f2,arch,hp,pace,trait,front,atSec,span])
+  out.push([f3,repl,Math.max(.8,hp*.95),pace,trait,front,atSec,span])
+ })
+ // renormalize fractions after rounding/guard
+ let sum=out.reduce((s,g)=>s+g[0],0)||1
+ for(let g of out)g[0]=g[0]/sum
+ return out
+}
+function scenarioFor(wave){
+ let id=NIGHT_SCENARIO_PLAN[wave];if(!id||!SCENARIO_DEFS[id])return null
+ let base=(bonus(wave)&&BONUS_SCENARIOS[wave])||SCENARIO_DEFS[id]
+ let sc={...base,id,groups:(base.single?base.groups:adaptScenarioGroups(base.groups.map(g=>[...g]))),single:!!base.single}
+ sc.fronts=base.fronts||2
+ sc.soulReturn=base.soulReturn??(id==='exodus'?'split':id==='souls'?(SOUL_RETURN[wave]||'same'):null)
+ sc.rangePenalty=base.rangePenalty||0
+ return sc
+}
+function scenarioThreatWeight(sc){
+ if(!sc)return 1
+ return Math.max(.2,sc.groups.reduce((s,g)=>s+(g[0]||0)*(g[2]??1)*(TACTIC_ARCH[g[1]]?.cost??1),0))
+}
+function soulRuleTitle(mode){return mode?SOUL_RETURN_INFO[mode]?.[0]||'':''}
+function soulRuleText(mode){return mode?SOUL_RETURN_INFO[mode]?.[1]||'':''}
+function soulCarriers(){let n=0;for(let e of units)if(e.hp>0&&!e.out&&e.soul)n++;return n}
+
+// ---------- Entity abilities ----------
+let corpses=[],lastLightNotify=0
+function resetTactics(){
+ corpses=[];lightMapDirty=true;routeHoldField=null;routeHoldUntil=0;clearNavCaches()
+}
+function shotBlocked(b,e){
+ for(let i=1;i<6;i++){
+  let x=b.x+(e.x-b.x)*i/6,y=b.y+(e.y-b.y)*i/6,j=cell(Math.round(x),Math.round(y))
+  if(j<0||j===b.i||j===at(e))continue
+  if(S.board[j]&&(S.board[j].k<2||closedGate(j)))return true
+ }
+ return false
+}
+function isSiege(e){return e&&(e.arch==='wallbreak'||e.arch==='giant')}
+function siegeDps(e){
+ let base=e.arch==='giant'?36:16
+ if(e.spikeSlow>tick)base*=.42
+ if(e.slow>tick)base*=.8
+ return base
+}
+const MAX_SIEGE_TARGETS=8
+function hillPrice(){return prices[7]+2*Math.floor(hillCount()/8)}
+function activeSiegeTargets(){
+ let s=new Set()
+ for(let o of units)if(o.hp>0&&!o.out&&o.breachTarget)s.add(o.breachTarget)
+ return s
+}
+function chooseSiegeTarget(e){
+ let i=at(e),pl=pathLen(i)
+ let walk=(pl>=0?pl:Math.hypot(e.x-M,e.y-M)*2.2+26)/Math.max(.2,e.speed)
+ let active=activeSiegeTargets(),best=null,bestT=Infinity
+ for(let y=Math.floor(e.y-1.8);y<=Math.ceil(e.y+1.8);y++)for(let x=Math.floor(e.x-1.8);x<=Math.ceil(e.x+1.8);x++){
+  let j=cell(x,y);if(j<0||j===i)continue
+  let b=S.board[j];if(!b||!(wall(j)||closedGate(j)))continue
+  if(Math.hypot(x-e.x,y-e.y)>2.05)continue
+  if(!active.has(j)&&active.size>=MAX_SIEGE_TARGETS)continue
+  ensureWallHp(b)
+  let bestAfter=Infinity
+  for(let n of neighbors[j]){
+   if(n===i)continue
+   let nb=S.board[n];if(nb&&(nb.k<2||closedGate(n)))continue
+   let pn=pathLen(n);if(pn>=0)bestAfter=Math.min(bestAfter,pn)
+  }
+  if(!Number.isFinite(bestAfter))bestAfter=Math.hypot(x-M,y-M)*1.3+4
+  let shortcut=2+bestAfter
+  let breach=(b.hp||wallMaxHp(b))/Math.max(1,siegeDps(e))+shortcut/Math.max(.2,e.speed)
+  if(breach<walk*.8&&breach<bestT){bestT=breach;best=j}
+ }
+ return best
+}
+function smartSiege(e){
+ if(!isSiege(e)||e.soul||e.out||e.hp<=0)return
+ if(e.breachTarget){
+  let j=e.breachTarget,b=S.board[j]
+  if(!b||!(wall(j)||closedGate(j))||wallHpNow(b)<=0){
+   e.breachTarget=0;e.breachReady=0;return
+  }
+  if(Math.hypot(e.x-(j%N),e.y-Math.floor(j/N))>3.2){e.breachTarget=0;e.breachReady=0;return}
+  if(tick<e.breachReady)return
+  damageWall(b,siegeDps(e)*DT)
+  if(tick%40===0)burst(b,'#ffb45d',.8)
+  return
+ }
+ if(tick<(e.siegeThink||0))return
+ e.siegeThink=tick+18
+ let j=chooseSiegeTarget(e)
+ if(j!=null){e.breachTarget=j;e.breachReady=tick+30}
+}
+function raiseFallen(e){
+ if(e.raiseLeft==null)e.raiseLeft=3
+ if(e.raiseLeft<=0||holyAt(e)||raisedCount()>=22)return
+ e.raiseLeft--
+ summon(e,1,'husk')
+ burst(e,'#b990ff',2.2)
+ sound('powers/teleport',.18,.9,'raise',320)
+}
+function extinguishNear(e){
+ let src=[]
+ for(let b of board()){
+  if(!(b.k===3||b.k===4||b.k===21)||b.outUntil>tick)continue
+  let d=Math.hypot(b.x-e.x,b.y-e.y)
+  if(d<=5.4)src.push({b,d})
+ }
+ if(!src.length){e.lightNext=tick+90;return}
+ src.sort((a,b)=>a.d-b.d)
+ for(let {b} of src.slice(0,2)){
+  b.outUntil=tick+(b.k===21?80:120)
+  burst(b,'#5b4b8f',1.1)
+ }
+ lightMapDirty=true
+ e.lightNext=tick+190+e.id%40
+ if(tick-lastLightNotify>400){lastLightNotify=tick;notify('Поглотитель света погасил источники · свет снова нужен обороне')}
+}
+function chooseReturnGate(e){
+ let gates=entries||[]
+ if(!gates.length)return e.entryGate
+ let mode=w.soulReturn||'same'
+ if(mode==='same')return e.entryGate||gates[0]
+ if(mode==='opposite'){
+  let opp=gates.find(a=>a!==e.entryGate&&Math.abs(((a.side-(e.entryGate?.side||0)+4)%4))===2)
+  return opp||gates.find(a=>a!==e.entryGate)||gates[0]
+ }
+ if(mode==='nearest'){
+  return gates.slice().sort((a,b)=>dist(xy(a.i),e)-dist(xy(b.i),e))[0]
+ }
+ let pool=gates.length>1?gates.filter(a=>a!==e.entryGate):gates
+ return pool[Math.floor(random(S)*pool.length)]||gates[0]
+}
+function startSoulTheft(e){
+ e.soul=true;e.retreat=true;e.speed*=1.25;e.returnGate=chooseReturnGate(e);e.lastHitDir=null;e.breachTarget=0
+ if(w.type==='Bonus')e.soulExpire=tick+240
+ S.soulsStolen=(S.soulsStolen||0)+1
+ fx.push({kind:'ring',x:e.x,y:e.y,color:'#9ee8ff',r:1.6,total:.6,life:.6})
+ sound('powers/teleport',.22,1.05,'soulsteal',320)
+ if(!w.soulNotified){w.soulNotified=true;notify('Душа похищена! Догоните душекрада до врат — убийство вернёт душу.')}
+}
+function spikeTick(){
+ if(tick%10)return
+ for(let b of board())if(b.k===22){
+  nearby(b,1.45,e=>{
+   if(e.hp<=0||e.out)return
+   if(isSiege(e)||e.arch==='shieldman'||e.arch==='warlord'){
+    e.spikeSlow=tick+14
+    hit(e,3+S.wave*.22,null,2,b)
+   }
+  })
+ }
+}
+function digStep(e){
+ if(e.digAt==null){e.digAt=tick+100+e.id%70}
+ if(e.tunnelTarget){
+  if(tick<e.tunnelAt)return
+  let t=e.tunnelTarget
+  // The paved tunnel carries the digger and nearby allies along the marked route.
+  for(let o of units)if(o!==e&&o.hp>0&&!o.out&&!o.raised&&o.arch!=='soulthief'&&Math.hypot(o.x-e.x,o.y-e.y)<=1.5){o.x=t.x;o.y=t.y}
+  e.x=t.x;e.y=t.y
+  fx.push({kind:'ring',x:e.x,y:e.y,color:'#8ed6ff',r:1.1,total:.5,life:.5})
+  burst(t,'#8ed6ff',1.5)
+  e.tunnelTarget=null;e.digUses=Math.max(0,(e.digUses??2)-1);e.digAt=tick+200
+  sound('powers/teleport',.2,.9,'dig',250)
+  return
+ }
+ if(tick<e.digAt||holyAt(e))return
+ let p={x:e.x,y:e.y}
+ for(let s=0;s<5;s++){
+  let i=at(p),j=toward(i,field,e.id),q=xy(j)
+  if(j===center||wall(j)||closedGate(j))break
+  p=q
+ }
+ if(Math.hypot(p.x-e.x,p.y-e.y)<1.5){e.digAt=tick+50;return}
+ e.tunnelTarget=p;e.tunnelAt=tick+60
+ e.siegeThink=0
+}
+function wraithStep(e){
+ if(e.arch!=='wraith'||holyAt(e))return
+ if(e.phaseAt==null)e.phaseAt=tick+120+e.id%80
+ if(tick<e.phaseAt)return
+ e.phaseAt=tick+260
+ let i=at(e),best=null,bestD=pathLen(i)>=0?pathLen(i):Math.hypot(e.x-M,e.y-M)*1.4
+ for(let w of neighbors[i]){
+  if(!wall(w))continue
+  for(let k of neighbors[w]){
+   if(k===i)continue
+   let b=S.board[k];if(b&&(b.k<2||closedGate(k)))continue
+   let d=pathLen(k)>=0?pathLen(k):Math.hypot(k%N-M,Math.floor(k/N)-M)*1.4
+   if(d<bestD){bestD=d;best=k}
+  }
+ }
+ if(best!=null){
+  const p=xy(best)
+  fx.push({kind:'ring',x:e.x,y:e.y,color:'#a9d8ff',r:.9,total:.4,life:.4})
+  e.x=p.x;e.y=p.y
+  fx.push({kind:'ring',x:e.x,y:e.y,color:'#d7e9ff',r:1,total:.4,life:.4})
+  sound('powers/teleport',.16,.95,'ghost',280)
+ }else e.phaseAt=tick+60
+}
+function tacticsTick(e){
+ if(!(e.hp>0)||e.out)return
+ if(holyAt(e)&&e.shield>0)e.shield=Math.max(0,e.shield-e.max*.0007)
+ if(e.soul&&e.soulExpire&&tick>=e.soulExpire){e.soul=false;S.soulsSaved=(S.soulsSaved||0)+1;fx.push({kind:'ring',x:M,y:M,color:'#a9e8ff',r:2.2,total:.6,life:.6});sound('powers/heal',.24,1.08,'soul',300)}
+ let arch=e.arch
+ if(arch==='regenerator'){
+  if(!litAt(e)&&!holyAt(e))e.hp=Math.min(e.max,e.hp+e.max*.00085)
+ }else if(arch==='wraith'){
+  if(litAt(e)||holyAt(e))e.phaseAt=Math.max(e.phaseAt||0,tick+120);else wraithStep(e)
+ }else if(arch==='lighteater'){
+  if(e.lightNext==null)e.lightNext=tick+100+e.id%60
+  if(tick>=e.lightNext&&!holyAt(e))extinguishNear(e)
+ }else if(arch==='necromancer'){
+  if(tick%160===e.id%80)raiseFallen(e)
+ }else if(arch==='warlord'){
+  if(tick%20===0){
+   e.warlord=tick+30
+   nearby(e,3.2,o=>{if(o!==e&&o.hp>0&&!o.out)o.warlord=tick+30})
+  }
+ }else if(arch==='digger'){
+  digStep(e)
+ }else if(arch==='wallbreak'||arch==='giant'){
+  smartSiege(e)
+ }else if(arch==='shieldman'){
+  if(tick%20===0)nearby(e,1.7,o=>{if(o!==e&&o.hp>0&&!o.out)o.shieldAura=tick+25})
+ }
+ if(e.trait==='hunt'){
+  if(e.huntAt==null)e.huntAt=tick+40+e.id%30
+  if(tick>=e.huntAt&&!holyAt(e)){
+   e.huntAt=tick+55
+   let b=board().find(b=>b.g&&b.g.k!==6&&dist(e,b)<=2.8)
+   if(b){
+    b.g.frozen=Math.max(b.g.frozen||0,tick+26)
+    burst(b,'#ff6b6b',1.1)
+    sound('melee_attack_3',.2,.9,'hunt',280)
+   }
+  }
+ }
+ if(e.arch==='cursedone'){/* wall damage is applied on death in hit() */}
+}
+function onEnemyDeath(e){
+ if(!e)return
+ if(e.soul){
+  e.soul=false;S.soulsSaved=(S.soulsSaved||0)+1
+  fx.push({kind:'ring',x:M,y:M,color:'#a9e8ff',r:2.6,total:.65,life:.65})
+  sound('powers/heal',.28,1.05,'soul',300)
+ }
+ if(e.arch==='cursedone'&&!e.raised){
+  fx.push({kind:'ring',x:e.x,y:e.y,color:'#ffb36b',r:1.6,total:.5,life:.5})
+  let n=0
+  for(let y=Math.floor(e.y-2.2);y<=Math.ceil(e.y+2.2);y++)for(let x=Math.floor(e.x-2.2);x<=Math.ceil(e.x+2.2);x++){
+   let j=cell(x,y);if(j<0||j===at(e))continue
+   let b=S.board[j];if(!b||!(wall(j)||closedGate(j)))continue
+   if(Math.hypot(x-e.x,y-e.y)>2.4||n>=4)continue
+   n++;damageWall(b,10+Math.max(0,e.max*.12))
+  }
+ }
+ if(!e.raised&&!e.boss){
+  corpses.push({x:e.x,y:e.y,arch:e.arch,skin:e.skin,max:e.max,at:tick})
+  if(corpses.length>36)corpses.shift()
  }
 }
 
@@ -1809,13 +2492,22 @@ function spellFX(f,x,y,p){
 function enemyInfo(e){
  let effects=[]
  if(e.trait)effects.push(traits[e.trait])
+ if(TACTIC_ARCH[e.arch])effects.push('<b>'+names[e.arch]+'</b> · '+TACTIC_ARCH[e.arch].desc)
+ if(e.soul)effects.push('<span style="color:#9fe8ff">Несёт душу · +25% скорости, +30% сопротивления замедлению</span>')
+ if(e.crossfire>tick)effects.push('<span style="color:#ffb36b">Перекрёстный огонь · строй ослаблен</span>')
+ if(e.warlord>tick)effects.push('<span style="color:#ffd47a">Вдохновлён вожаком</span>')
+ if(e.breachTarget)effects.push('<span style="color:#ffaa64">Стенолом · цель '+Math.floor(e.breachTarget%N)+':'+Math.floor(e.breachTarget/N)+(tick<e.breachReady?' · готовится':' · бьёт')+'</span>')
+ if(e.tunnelTarget)effects.push('<span style="color:#8ed6ff">Землерой · готовит туннель</span>')
+ if(e.arch==='wraith')effects.push((litAt(e)||holyAt(e))?'Раскрыт светом':'Скрыт в темноте')
+ if(e.arch==='regenerator'&&!litAt(e)&&!holyAt(e))effects.push('Регенерация в темноте')
+ if(holyAt(e))effects.push('Священный огонь · магия подавлена')
  if(holyGround(e))effects.push('Заря · +60% урона')
  for(let [key,label,color] of [['slow','Мороз −45%','#81e3ff'],['frozen','Заморозка','#bdefff'],['burn','Горение','#ff9747'],['poison','Яд','#baf454'],['curse','Проклятие','#ff93e6'],['gust','Ветер −30%','#6fffdc'],['fracture','Раскол брони','#ffb66d'],['guarded','Под защитой','#ffda7c']]){
  if(e[key]>tick)effects.push('<span style="color:'+color+'">'+label+' · '+((e[key]-tick)/20).toFixed(1)+' с</span>')
  }
  if(e.narrow)effects.push('Каменный коридор · −30%')
  if(e.shield>0)effects.push('Щит · '+Math.ceil(e.shield))
- return '<p>Здоровье '+Math.ceil(Math.max(0,e.hp))+' / '+Math.ceil(e.max)+'</p>'+(effects.join('<br>')||'Нет эффектов')
+ return '<p>Здоровье '+Math.ceil(Math.max(0,e.hp))+' / '+Math.ceil(e.max)+' · броня '+Math.round(e.armor??w.armor)+' · '+armorNames[armorByArch[e.arch]??w.armorType].split(' — ')[1]+'</p>'+(effects.join('<br>')||'Нет эффектов')
 }
 let watched
 function inspectMob(e){
@@ -1827,7 +2519,7 @@ function inspectMob(e){
 let category=0
 const isTower=()=>tool>=8&&tool<8+guards.length
 const towerCost=i=>guards[tool-8][1]+(S.board[i]?0:prices[2])
-const toolCost=i=>isTower()?towerCost(i):tool===18||tool===6?0:tool===7?prices[7]:prices[tool]-(S.board[i]?.paid||0)
+const toolCost=i=>isTower()?towerCost(i):tool===18||tool===6?0:tool===7?hillPrice():prices[tool]-(S.board[i]?.paid||0)
 const needsPad=i=>tool===2||isTower()&&!S.board[i]
 const typeGlyph=[
  'M4 20L20 4M13 4H20V11M4 14V20H10M4 4Q20 4 20 20L4 4',
@@ -1857,22 +2549,29 @@ function renderBuild(){
  if(!day())return
  if(dock.dataset.page!==String(category)){
  dock.dataset.page=category
- modes.replaceChildren(...['Стены','Высота','Башни'].map((s,k)=>uiButton(icon(['wall','hill','pad'][k])+s,s,()=>switchBuild(k),k===category)))
+ modes.replaceChildren(...['Стены','Высота','Башни','Особое'].map((s,k)=>uiButton(icon(['wall','hill','pad','sun'][k])+s,s,()=>switchBuild(k),k===category)))
  dock.replaceChildren()
  if(category===0)for(let el of baseTools.slice(0,7))dock.append(el)
- if(category===1){
- for(let k of [7,18]){
- let el=uiButton(icon(k===7?'hill':'minus')+(k===7?'Поднять · 5 ср.':'Опустить · +5 ср.'),k===7?'Поднять на один уровень. +1 к дальности':'Вернуть серебро и снять высоту под постройкой',()=>choose(k))
+  if(category===1){
+  for(let k of [7,18]){
+  let el=uiButton(icon(k===7?'hill':'minus')+(k===7?'Поднять · '+hillPrice()+' ср.':'Опустить · вернуть серебро'),k===7?'Поднять на один уровень. Стоимость растёт по мере насыпи. +1 к дальности, обзору и высоте стрельбы':'Вернуть серебро и снять высоту под постройкой',()=>choose(k))
  el.dataset.tool=k;dock.append(el)
  }}
- if(category===2)guards.forEach(([s,cost,,,,,col],k)=>{
+  if(category===2)guards.forEach(([s,cost,,,,,col],k)=>{
  let el=uiButton(glyph(k)+'<span>'+rolesNav[k]+'</span><b>'+(cost+8)+'</b>',s+' · '+guards[k][5]+' Найм на свободный постамент · '+cost+' ср.',()=>choose(8+k))
  el.dataset.tool=8+k;el.style.color=col;el.style.setProperty('--tone',col)
- dock.append(el)
- })
+  dock.append(el)
+  })
+  if(category===3){
+   let items=[[20,'Ворота','wall','Закрытый проход. Нажмите ночью, чтобы открыть или закрыть; перезарядка 30 с, у ворот есть прочность.'],[21,'Св. огонь','sun','Священный огонь. Большой свет: раскрывает бесплотных и подавляет магию Нави.'],[22,'Рогатки','pad','Противоосадное укрепление: калечит стеноломов, щитоносцев и вождей.']]
+   for(let [k,label,ic,desc] of items){
+    let el=uiButton(icon(ic)+'<span>'+label+'</span><b>'+prices[k]+'</b>',desc,()=>choose(k))
+    el.dataset.tool=k;dock.append(el)
+   }
+  }
  }
  for(let el of dock.children)el.classList.toggle('active',tool===Number(el.dataset.tool))
- hint.innerHTML=isTower()?towerInfo(tool-8):category===2&&pop.hidden?'Выберите эффект · цена включает постамент':category===1&&pop.hidden?'Высота +1 · дальность +1 · подъём врага 0,6 с':''
+ hint.innerHTML=isTower()?towerInfo(tool-8):category===2&&pop.hidden?'Выберите эффект · цена включает постамент':category===1&&pop.hidden?'Высота +1 · дальность +1 · подъём врага 0,6 с':category===3&&tool>=20&&tool<=22?['','','','','','','','','','','','','','','','','','','','','Ворота: переключение ночью, перезарядка 30 с, есть прочность','Священный огонь: раскрывает бесплотных и подавляет магию Нави','Рогатки: вредят осадным врагам и замедляют пролом'][tool]:''
  hint.hidden=!hint.innerHTML||!pop.hidden
  $('gift').hidden=!S.gifts?.length
 }
@@ -1891,7 +2590,6 @@ function gifts(){
  action('Выбрать позже',closePanel)
 }
 const baseTools=[]
-
 
 // Nightly weather events. Every night starts with one weather and can change mid-battle.
 const weatherDefs=[
@@ -1916,7 +2614,7 @@ const weatherDefs=[
  {id:'spirits',name:'Ночь духов',icon:'ghost',tone:'#9effd0',speed:1.05,range:0,reward:1.15,
   desc:'Каждые 8 с духи лечат до пяти раненых врагов на 4% их здоровья. Добыча +15%.'}
 ]
-function weatherHarsh(){return difficulty()===2?1.4:difficulty()===0?.7:difficulty()===3?1.2:1}
+function weatherHarsh(){return difficulty()===2?1.25:difficulty()===0?.7:difficulty()===3?1.2:1}
 function weatherIndex(wave,shift=0){
  if(wave===1)return shift?1:0
  if(wave>=40)return shift?6:8
@@ -2001,7 +2699,7 @@ function weatherDetails(){
  let a=w.weather,b=w.lateWeather
  let s='<p><b>'+a.name+'</b> · '+a.desc+'</p>'
  if(b&&b!==a)s+='<p>Через '+(w.weatherAt/20).toFixed(0)+' с погода переменится: <b>'+b.name+'</b> · '+b.desc+'</p>'
- if(difficulty()===2)s+='<p><small>На суровой сложности заморозки и лечение врагов действуют на 40% сильнее.</small></p>'
+ if(difficulty()===2)s+='<p><small>На суровой сложности заморозки и лечение врагов действуют на 25% сильнее.</small></p>'
  if(difficulty()===0)s+='<p><small>На лёгкой сложности заморозки и лечение врагов действуют на 30% слабее.</small></p>'
  return s
 }
@@ -2170,7 +2868,8 @@ function restore(){
  for(let i of Object.keys(s.felled||{}))felled[cell(i%oldN+offset,Math.floor(i/oldN)+offset)]=true
  Object.assign(s,{board,felled,mapSize:N,bonusWalls:2*(s.bonusWalls||0)})
  }
- s.inv??=[];s.itemSeq??=0
+ s.inv??=[];s.itemSeq??=0;s.soulsSaved??=0;s.soulsLost??=0;s.soulsStolen??=0;s.lastNight??=null
+ for(let b of Object.values(s.board)){if(b.k===20){b.open??=false;b.toggles??=0;b.switchAt??=0}if((b.k<2||b.k===20)&&typeof ensureWallHp==='function')ensureWallHp(b)}
  for(let b of Object.values(s.board))if(b.g&&!b.g.items)b.g.items=[]
  for(let b of Object.values(s.board))if(b.g?.k===9){
  s.gold+=b.g.paid??92
@@ -2182,8 +2881,8 @@ function restore(){
  S=s;return true}}catch{}
  return false
 }
-function guard(k){return {k,rank:0,xp:0,priority:0,dir:0,cd:0,art:null,path:0,paid:guards[k][1],items:[]}}
-function put(i,k){return S.board[i]={i,k,...xy(i),paid:prices[k]}}
+function guard(k){return {k,rank:0,xp:0,priority:0,dir:0,cd:0,art:null,path:0,paid:guards[k][1],items:[],dmgDone:0,killsStat:0}}
+function put(i,k){let b=S.board[i]={i,k,...xy(i),paid:prices[k]};if(k===20){b.open=false;b.toggles=0;b.switchAt=0}if((k<2||k===20)&&typeof ensureWallHp==='function')ensureWallHp(b);return b}
 function starter(randomize=false){
  S=fresh()
  if(randomize)S.variant=Math.floor(Math.random()*16777216)
@@ -2210,7 +2909,7 @@ function hud(){
  if(mana&&g)mana.textContent=Math.floor(g.mana??20)+'/40'+(fight()?(g.frozen>tick?' · Лёд':g.muted>tick?' · Немота':g.castAt>tick?' · '+Math.ceil((g.castAt-tick)/20)+' с':''):'')
  let parts=[ [day()?'sun':'moon',(day()?'День ':'Ночь ')+S.wave+' / 40','До рассвета нужно пережить 40 ночей'],['hp',S.lives+' / 30','Здоровье капища'],['coin',Math.floor(S.gold),'Серебро'],['wall',count(0)+' / '+walls(),'Стены'],['pad',count(2)+' / '+pads(),'Постаменты'],['hill',hillCount()+' / '+hillLimit(),'Насыпи · высота +1']]
  $('hud').innerHTML=parts.map(([k,v,t])=>'<span data-tip="'+t+'">'+icon(k)+(W<501?String(v).replaceAll(' / ','/'):v)+'</span>').join('')
- $('forecast').innerHTML=icon('danger')+'<b>'+entries.map(a=>sides[a.side]).join(' · ').replace('Север · Восток · Юг · Запад','Окружение').replace(/.{25,}/,'Окружение')+'</b>  '+(w.formation||w.name)+(fight()&&w.type==='Boss'?' · '+(units.find(e=>e.boss)?Math.ceil(units.find(e=>e.boss).hp*100/w.hp)+'%':spawned?'Свита':'100%'):' × '+(fight()?units.length+w.count-spawned:w.count))+'  ·  '+w.label
+ $('forecast').innerHTML=icon('danger')+'<b>'+entries.map(a=>sides[a.side]).join(' · ').replace('Север · Восток · Юг · Запад','Окружение').replace(/.{25,}/,'Окружение')+'</b>  '+(w.formation||w.name)+(fight()&&w.type==='Boss'?' · '+(units.find(e=>e.boss)?Math.ceil(units.find(e=>e.boss).hp*100/w.hp)+'%':spawned?'Свита':'100%'):' × '+(fight()?units.length+w.count-spawned:w.count))+'  ·  '+w.label+(w.soulReturn&&fight()?'  ·  души: '+soulCarriers():'')
  weatherUI()
  bagUI()
 }
@@ -2229,7 +2928,7 @@ function update(){
 function dock(){
  $('gift').onclick=gifts
  let desc=['Протяните линию мышью. Пролом за 0,1 с','Две стены напротив друг друга замедляют врагов между ними на 30%. Пролом за 0,3 с.','Место для одного защитника. Проходим','Освещает окрестности','Союзники в радиусе 3,5 получают +12% урона','Урон и замедление. Перезарядка 2,5 с','Днём возвращает полную стоимость','Поднять землю на один уровень. Защитник получает +1 к дальности. Враги обходят или взбираются за 0,6 с.']
- buildings.forEach((s,k)=>{
+ for(let k=0;k<8;k++){let s=buildings[k]
  let el=uiButton('<small>'+(k+1)+'</small><canvas width="112" height="96"></canvas>'+(k===6?'Снос':prices[k]+' ср.'),s+' · '+desc[k],()=>choose(k))
  el.dataset.tool=k;baseTools.push(el)
  c.save();c.setTransform(1,0,0,1,0,0);c.fillStyle='#192121';c.fillRect(0,0,112,96);c.translate(56,67);c.scale(1.4,1.4)
@@ -2238,9 +2937,9 @@ function dock(){
  }else if(k<2)for(let x of [-14,0,14])post(x,0,k===1,32)
  else if(k===7)mound();else structure({k})
  c.restore();el.querySelector('canvas').getContext('2d').drawImage(canvas,0,0,112,96,0,0,112,96)
- })
+ }
 }
-function closePanel(){if(ritual>=0){ritual=-1;renderGods()}watched=null;pop.hidden=true;$('choice').hidden=true;selected=moving=-1;tab='';preview=[]}
+function closePanel(){if(ritual>=0){ritual=-1;renderGods()}watched=null;pop.hidden=true;$('choice').hidden=true;selected=moving=-1;tab='';preview=[];if(typeof gatePreview!=='undefined')gatePreview=null}
 function show(title,body,i=-1){
  if(ritual>=0){ritual=-1;renderGods()}
  pop.scrollTop=0
@@ -2256,7 +2955,7 @@ function position(){
 function action(s,fn,disabled=false){let el=document.createElement('button');el.className='row';el.innerHTML=s;el.onclick=fn;el.disabled=disabled;pop.append(el);position();return el}
 function choose(k){
  if(!day())return
- closePanel();category=k===7||k===18?1:k>=8?2:0;tool=tool===k?-1:k;update();if(tool>=0&&tool<7)notify(buildings[k]+' · '+['Протяните стену','Между двумя стенами скорость −30%','После постройки выберите защитника','Освещает путь','+12% урона рядом','Замедляет и ранит','Протяните для разбора','Высота +1 · дальность +1'][k])
+ closePanel();category=k===7||k===18?1:k>=20?3:k>=8&&k<8+guards.length?2:0;tool=tool===k?-1:k;update();if(tool>=0&&tool<7)notify(buildings[k]+' · '+['Протяните стену','Между двумя стенами скорость −30%','После постройки выберите защитника','Освещает путь','+12% урона рядом','Замедляет и ранит','Протяните для разбора','Высота +1 · дальность +1'][k]);else if(tool>=20)notify(buildings[tool]+' · выберите свободную клетку')
 }
 function valid(i){
  if(!day()||i<0||i>=L||tool<0)return false
@@ -2275,10 +2974,11 @@ function remove(i){
  if(b.g?.art!=null)S.loot.push(b.g.art)
  returnItems(b.g)
  delete S.board[i]
+ if(typeof refreshNav==='function')refreshNav()
 }
 function lower(i){
  if(!day()||!high(i))return
- delete S.hills[i];S.gold+=prices[7]
+ let paid=S.hills[i];S.gold+=(typeof paid==='number'?paid:prices[7]);delete S.hills[i]
 }
 function build(indices){
  if(!day())return
@@ -2286,12 +2986,12 @@ function build(indices){
  for(let i of indices){
  if(!valid(i)){reason='Клетка занята или вне зоны строительства';continue}
  let old=S.board[i],cost=toolCost(i)
- if(tool===7&&hillCount()>=hillLimit()||tool<2&&!old&&count(0)>=walls()||needsPad(i)&&count(2)>=pads()){reason='Достигнут лимит укреплений';break}
+ if(tool===7&&hillCount()>=hillLimit()||tool<2&&!old&&count(0)>=walls()||needsPad(i)&&count(2)>=pads()||tool===20&&!old&&count(20)>=gateLimit()||tool===21&&!old&&count(21)>=holyLimit()||tool===22&&!old&&count(22)>=spikeLimit()){reason='Достигнут лимит укреплений';break}
  if(tool!==6&&cost>S.gold){reason='Не хватает серебра';break}
  if(tool===6)remove(i);else if(tool===18)lower(i);else if(isTower()){
  let b=old||put(i,2);b.g=guard(tool-8);S.gold-=cost;say('hire'+b.g.k)
  }else{
- if(tool===7){S.hills??={};S.hills[i]=true}
+ if(tool===7){S.hills??={};S.hills[i]=cost}
  else put(i,tool)
  S.gold-=cost
  }
@@ -2299,7 +2999,7 @@ function build(indices){
  }
  if(reason)notify(reason)
  if(changed){
- field=flow();sound(tool<2?'inventory/inventory_wood':isTower()?'inventory/inventory_metal':'inventory/inventory_leather',.5,1,'build',50)
+ if(typeof refreshNav==='function')refreshNav();else field=flow();lightMapDirty=true;sound(tool<2?'inventory/inventory_wood':isTower()?'inventory/inventory_metal':'inventory/inventory_leather',.5,1,'build',50)
  if(entries.some(a=>field[a.i]>=breachCost))notify('Путь перекрыт · орда пробьёт стену')
  else if(entries.some(a=>field[a.i]>=L))notify('Орда взберётся на насыпь · задержка 0,6 с')
  if(isTower()){tool=-1;notify('Башня готова · нажмите на бойца для улучшений')}
@@ -2318,7 +3018,7 @@ function hire(b){
   if(b.g?.items?.length)(S.inv??=[]).push(...b.g.items)
   b.g=guard(k);say('hire'+k);S.gold+=old-cost;save();inspect(b.i)
  },S.gold+old<cost||k===b.g?.k)
- el.querySelector('canvas').getContext('2d').drawImage(images['d'+k],7*96,0,96,96,-10,0,100,100)
+ el.querySelector('canvas').getContext('2d').drawImage(images['d'+k]||images.d0,7*96,0,96,96,-10,0,100,100)
  })
 }
 function affinity(k){
@@ -2345,9 +3045,31 @@ function progress(g){
  return text+'</details>'
 }
 function lowerAction(i){
- if(day()&&high(i))action('Снять насыпь · +5 ср.',()=>{
- lower(i);field=flow();closePanel();save();update()
+ if(day()&&high(i))action('Снять насыпь · +'+(typeof S.hills[i]==='number'?S.hills[i]:prices[7])+' ср.',()=>{
+ lower(i);refreshNav();closePanel();save();update()
  })
+}
+function inspectWall(i){
+ let b=S.board[i];ensureWallHp(b)
+ show(buildings[b.k]+' · '+Math.ceil(b.hp)+'/'+b.maxHp,'<p>'+['Задерживает орду при полном перекрытии. Деревянная стена дешёвая, но хрупкая.','Каменная стена крепче деревянной; в узком проходе между двумя стенами враги теряют 30% скорости.'][b.k]+'</p><small>Прочность '+Math.ceil(b.hp)+' / '+b.maxHp+'</small>',i)
+ let c=repairCost(b)
+ if(c)action('Ремонт · '+c+' ср.',()=>{if(c<=S.gold)repairStructure(i)},c>S.gold)
+ if(day())action('Снести · +'+b.paid+' ср.',()=>{remove(i);save();closePanel();update()})
+}
+function inspectGate(i){
+ let b=S.board[i];ensureWallHp(b)
+ show('Ворота'+(b.open?' · открыты':' · закрыты'),'<p>Управляемый проход. Днём переключается свободно; ночью перезарядка 30 с и не больше шести переключений за ночь. Закрытые ворота имеют прочность; полностью перекрытый путь ведёт к их разрушению.</p><small>Прочность '+Math.ceil(b.hp)+' / '+b.maxHp+(fight()?'<br>Перезарядка: '+Math.max(0,Math.ceil((b.switchAt-tick)/20))+' с · переключений '+((b.toggles||0))+'/6':'')+'</small>',i)
+ let alt=gatePreviewFor(i);gatePreview=alt
+ action(b.open?'Закрыть ворота':'Открыть ворота',()=>{toggleGate(i)},fight()&&b.switchAt>tick)
+ action('Показать маршрут при переключении',()=>{gatePreview=gatePreviewFor(i);notify('Пунктир показывает маршрут после переключения');closePanel()})
+ let c=repairCost(b);if(c)action('Ремонт · '+c+' ср.',()=>{if(c<=S.gold)repairStructure(i)},c>S.gold)
+ if(day())action('Снести · +'+b.paid+' ср.',()=>{remove(i);save();closePanel();update()})
+}
+function inspectSpecial(i){
+ let b=S.board[i]
+ let desc=b.k===21?'Священный огонь: большой круг света. Раскрывает бесплотных и подавляет магию Нави: волхвы не поднимают павших, лечение и регенерация рядом прекращаются, щиты слабеют. Гаснет от поглотителей света.':'Рогатки: ранят и калечат осадных врагов, щитоносцев и вождей; рядом с ними стеноломы бьют стены медленнее.'
+ show(buildings[b.k],'<p>'+desc+'</p>',i)
+ if(day())action('Снести · +'+b.paid+' ср.',()=>{remove(i);save();closePanel();update()})
 }
 function inspect(i){
  let b=S.board[i]
@@ -2355,9 +3077,12 @@ function inspect(i){
  if(high(i)){show('Насыпь · высота +1','Дальность защитника здесь увеличивается на 1 клетку. Если обхода нет, орда взберётся за 0,6 с.',i);lowerAction(i)}
  return
  }
+ if(b.k<2){inspectWall(i);return}
+ if(b.k===20){inspectGate(i);return}
+ if(b.k===21||b.k===22){inspectSpecial(i);return}
  if(b.k===2&&!b.g&&day()){hire(b);lowerAction(i);action('Снести постамент',()=>{remove(i);closePanel();save();update()});return}
  let g=b.g
- show(g?guards[g.k][0]+'  ·  '+['I','II','III','IV'][g.rank]:buildings[b.k],g?'<p>'+guards[g.k][5]+'</p><small>Урон '+Math.round(strength(g))+' · Дальность '+range(g,i).toFixed(1)+(high(i)?' (+1 за высоту)':'')+' · Ур. '+level(g)+'<br>Опыт '+Math.floor(g.xp)+(g.art!=null?'<br>'+relics[g.art][0]+' · '+relics[g.art][1]:'')+((g.items?.length)?'<br>Предметы: '+g.items.map(it=>'<span style="color:'+itemColor(it)+'">'+it.name+'</span>').join(', '):'')+(g.path?' · '+(g.path===1?'Сила':'Зоркость'):'')+'</small>':'<p>'+[ 'Задержит орду на 0,1 с при полном перекрытии','В проходе шириной в одну клетку между каменными стенами скорость врагов падает на 30%. Не действует на неудержимых. Пролом за 0,3 с.','Свободен для перемещения','Освещает путь','+12% урона союзникам рядом','Задерживает врагов и наносит урон'][b.k]+'</p>',i)
+ show(g?guards[g.k][0]+'  ·  '+['I','II','III','IV'][g.rank]:buildings[b.k],g?'<p>'+guards[g.k][5]+'</p><small>Урон '+Math.round(strength(g))+' · Дальность '+range(g,i).toFixed(1)+(high(i)?' (+1 за высоту)':'')+' · Ур. '+level(g)+'<br>Опыт '+Math.floor(g.xp)+(g.art!=null?'<br>'+relics[g.art][0]+' · '+relics[g.art][1]:'')+((g.items?.length)?'<br>Предметы: '+g.items.map(it=>'<span style="color:'+itemColor(it)+'">'+it.name+'</span>').join(', '):'')+(g.path?' · '+(g.path===1?'Сила':g.path===3?'Небо':'Зоркость'):'')+'<br>Урон всего '+Math.floor(g.dmgDone||0)+' · добито '+(g.killsStat||0)+'</small>':'<p>'+[ 'Задержит орду на 0,1 с при полном перекрытии','В проходе шириной в одну клетку между каменными стенами скорость врагов падает на 30%. Не действует на неудержимых. Пролом за 0,3 с.','Свободен для перемещения','Освещает путь','+12% урона союзникам рядом','Задерживает врагов и наносит урон'][b.k]+'</p>',i)
  if(g){
  pop.insertAdjacentHTML('beforeend',progress(g))
  pop.querySelector('details').ontoggle=position
@@ -2370,7 +3095,7 @@ function inspect(i){
  let cost=[55,105,185][g.rank],n=[2,11,21][g.rank]
  action('Повысить ранг <b>'+(S.wave<n?'с ночи '+n:cost+' ср.')+'</b>',()=>{S.gold-=cost;g.paid+=cost;g.rank++;say(g.rank===3?'master':'rank');save();inspect(i)},S.wave<n||S.gold<cost)
  }
- if(!g.path&&g.rank>=1)for(let j of [1,2])action(j===1?'Сила · +35% урона':'Зоркость · +1 дальности',()=>{g.path=j;save();inspect(i)})
+ if(!g.path&&g.rank>=1)for(let j of (g.k===0?[1,2,3]:[1,2]))action(j===1?'Сила · +35% урона':j===2?'Зоркость · +1 дальности':'Небо · +45% по крылатым, −15% по тяжёлой броне',()=>{g.path=j;save();inspect(i)})
  if(g.art!=null)action('Снять · '+relics[g.art][0],()=>{S.loot.push(g.art);g.art=null;save();inspect(i)})
  else for(let j of S.loot)action(relics[j][0]+'<br><small>'+relics[j][1]+'</small>',()=>{g.art=j;S.loot.splice(S.loot.indexOf(j),1);save();inspect(i)})
  let worn=g.items||[]
@@ -2381,7 +3106,7 @@ function inspect(i){
  action('Отозвать · +'+g.paid+' ср.',()=>{S.gold+=g.paid;if(g.art!=null)S.loot.push(g.art);returnItems(g);delete b.g;save();closePanel();update()})
  }}
  lowerAction(i)
- if(day())action('Снести · +'+(b.paid+(g?.paid||0))+' ср.',()=>{remove(i);field=flow();save();closePanel();update()})
+ if(day())action('Снести · +'+(b.paid+(g?.paid||0))+' ср.',()=>{remove(i);save();closePanel();update()})
 }
 function inventoryMenu(target=-1){
  if(target>=0&&(!day()||!S.board[target]?.g))return
@@ -2419,6 +3144,7 @@ function menu(){
  closePanel();show('НАВЬ · Сорок ночей','<p>Проведите орду длинным путём к капищу. Если пути нет, враги пробьют стену. Постаменты проходимы.</p><p>Днём тяните стены по сетке. Нажмите на постамент для найма или улучшения. Ночью клавиши 1–3 выбирают силу бога. Призовите двух разных богов за ночь, указав область на карте.</p><small>WASD / перетаскивание — обзор<br>Q, E — поворот · R — центр · G — путь<br>B — башни · V — высота<br>1–7 — стройка и снос · 8 — насыпь · Esc / ПКМ — отмена<br>Пробел — ночь / пауза · T — скорость<br>Сохранение перед каждой ночью</small>')
  if(day()&&S.gifts?.length)action('Дар предков',gifts)
  action('Инвентарь · '+(S.inv?.length||0),()=>inventoryMenu())
+ if(S.lastNight)action('Сводка прошлой ночи',()=>{let n=S.lastNight;show('Ночь '+n.wave+' · итоги','<p>Убито врагов: '+n.kills+'<br>Прорвалось к капищу: '+n.leaks+'<br>Потеряно здоровья: '+n.livesLost+'<br>Душ унесено: '+(n.soulsLost||0)+' · возвращено: '+(n.soulsSaved||0)+'</p>')})
  if(day())action('Сложность · '+difficulties[difficulty()][0],difficultyMenu)
  action('Мудрость дружины · '+unspent(),()=>training(-1))
  action('Графика · '+(lightMode?'экономная':'полная')+' · сменить',toggleGraphics)
