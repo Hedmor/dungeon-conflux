@@ -598,9 +598,39 @@ function nearby(p,r,fn){
  for(let x=Math.max(0,Math.floor(p.x-r));x<=Math.min(N-1,Math.ceil(p.x+r));x++)
  for(let e of bins[y*N+x])if(e.hp>0&&!e.out&&(p.x-e.x)**2+(p.y-e.y)**2<=r*r)fn(e)
 }
+function fleeing(e){
+ return e.escapeAt||(!e.named&&!e.boss&&!e.raised&&!e.soul&&e.panicUntil>tick)
+}
+function walkBack(e,i,realm){
+ let gate=e.entryGate||entries[0]
+ if(!gate)return
+ let exit=xy(gate.i)
+ if(dist(e,exit)<1.1||e.escapeAt&&tick>=e.escapeAt){
+  if(e.named)nemesisRetreat(e,e.escapeReason)
+  else{
+   tryCreateNemesisFrom(e,'Сбежал в панике')
+   e.out=e.fled=true
+   S.fled=(S.fled||0)+1
+   fx.push({kind:'ring',x:e.x,y:e.y,color:'#a9c8ff',r:1.2,total:.4,life:.4})
+  }
+  refocusIfFocusRemoved(e)
+  return
+ }
+ if(e.frozen>tick||e.climb>tick)return
+ let j=e.flying?gate.i:toward(i,exitField(gate.i,realm),e.id)
+ if(!e.flying&&(j===i||wall(j,realm)||closedGate(j,realm)))return
+ let target=xy(j),dx=target.x-e.x,dy=target.y-e.y
+ let step=Math.max(e.wounded?3.8:2.6,e.speed*moraleSpeedMult(e))*DT*(e.slow?slowMult(e):1)
+ let scale=Math.min(1,step/(Math.hypot(dx,dy)||1))
+ e.x+=dx*scale;e.y+=dy*scale;e.dir=Math.atan2(dy,dx)
+ if(at(e)!==i)e.previous=xy(i)
+}
 function walk(e){
+ if(e.out||e.hp<=0)return
  let i=at(e),er=e.realm==='spiritual'?'spiritual':'material'
+ if(fleeing(e))return walkBack(e,i,er)
  if(e.soul&&e.returnGate&&i===e.returnGate.i){
+  if(e.named)onNamedLeak(e)
   if(!e.named&&typeof tryCreateNemesisFrom==='function')tryCreateNemesisFrom(e,'Похитил душу и покинул карту')
   e.out=true
   if(w.type!=='Bonus'&&w.leak!==0){S.lives=Math.max(0,S.lives-1);S.soulsLost=(S.soulsLost||0)+1;S.soulsStolen=S.soulsStolen||0}
@@ -608,7 +638,7 @@ function walk(e){
   if(typeof refocusIfFocusRemoved==='function')refocusIfFocusRemoved(e)
   return
  }
- if(i===center){
+ if(i===center&&!e.soul){
   if(e.arch==='soulthief'&&!e.soul&&w.soulReturn){startSoulTheft(e);return}
   if(e.named&&typeof onNamedLeak==='function')onNamedLeak(e)
   else if(!e.boss&&typeof tryCreateNemesisFrom==='function')tryCreateNemesisFrom(e,'Дошёл до святилища и выжил')
@@ -631,39 +661,11 @@ function walk(e){
   let b=structureAt(e.breachTarget,er),tx=e.breachTarget%N,ty=Math.floor(e.breachTarget/N)
   if(b&&(wall(e.breachTarget,er)||closedGate(e.breachTarget,er))&&Math.hypot(e.x-tx,e.y-ty)<=3.3)return
  }
- // Panic makes a finite retreat along the route. It never contains a boss or
- // named enemy, and a resistance window prevents chain-panicking.
- if(e.panicUntil>tick&&!e.boss&&!e.named&&!e.raised){
-  let speed=e.speed*DT*.8
-  if(e.flying){
-   let dx=e.x-M,dy=e.y-M,m=Math.hypot(dx,dy)||1
-   e.x=clamp(e.x+dx/m*speed,0,N-1);e.y=clamp(e.y+dy/m*speed,0,N-1);e.dir=Math.atan2(dy,dx)
-   if(Math.hypot(e.x-M,e.y-M)>29||(e.entryGate&&dist(e,xy(e.entryGate.i))<1.3)){
-    if(typeof tryCreateNemesisFrom==='function')tryCreateNemesisFrom(e,'Отступил при низком здоровье')
-    e.out=true;e.fled=true;S.fled=(S.fled||0)+1
-    if(typeof refocusIfFocusRemoved==='function')refocusIfFocusRemoved(e)
-   }
-   return
-  }
-  let nav=fieldForRealm(er),best=-1,bv=-1
-  for(let j of neighbors[i])if(!wall(j,er)&&!closedGate(j,er)&&(nav[j]??-1)>bv){bv=nav[j]??-1;best=j}
-  if(best>=0){
-   let t=xy(best),dx=t.x-e.x,dy=t.y-e.y,m=Math.hypot(dx,dy)||1
-   e.x=clamp(e.x+dx/m*speed,0,N-1);e.y=clamp(e.y+dy/m*speed,0,N-1);e.dir=Math.atan2(dy,dx)
-   if(at(e)!==i)e.previous=xy(i)
-  }
-  if((e.entryGate&&dist(e,xy(e.entryGate.i))<1.1)||Math.min(e.x,e.y,N-1-e.x,N-1-e.y)<.6){
-   if(typeof tryCreateNemesisFrom==='function')tryCreateNemesisFrom(e,'Отступил при низком здоровье')
-   e.out=true;e.fled=true;S.fled=(S.fled||0)+1
-   if(typeof refocusIfFocusRemoved==='function')refocusIfFocusRemoved(e)
-   fx.push({kind:'ring',x:e.x,y:e.y,color:'#a9c8ff',r:1.2,total:.4,life:.4})
-  }
-  return
- }
+
  if(e.flying){
   let dx=M-e.x,dy=M-e.y,m=Math.hypot(dx,dy)||1
   let slow=e.slow?slowMult(e):1
-  let step=e.speed*DT*slow*(e.gust>tick?.7:1)*(e.warlord>tick?1.12:1)*(nowWeather().speed??1)*(1+(e.rage||0))*(e.soul?1.25:1)*(typeof moraleSpeedMult==='function'?moraleSpeedMult(e):1)*(e.charmUntil>tick?.45:1)*(e.realm==='spiritual'&&typeof threatObeliskAt==='function'&&threatObeliskAt(e)?1.1:1)*(w.worldMode==='eclipse'&&(e.realm==='spiritual'||spiritArch(e.arch))?1.12:1)*(hasContract('c_nightfeast')?1.05:1)*((hasContract('m_fearmad')&&(e.named||!['intelligent','beast'].includes(psychOf(e))))?1.06:1)*(hasContract('v_dream')&&(e.realm||'material')==='material'?1.08:1)
+  let step=e.speed*DT*slow*(e.gust>tick?.7:1)*(e.warlord>tick?1.12:1)*(nowWeather().speed??1)*(1+(e.rage||0))*(typeof moraleSpeedMult==='function'?moraleSpeedMult(e):1)*(e.charmUntil>tick?.45:1)*(e.realm==='spiritual'&&typeof threatObeliskAt==='function'&&threatObeliskAt(e)?1.1:1)*(w.worldMode==='eclipse'&&(e.realm==='spiritual'||spiritArch(e.arch))?1.12:1)*(hasContract('c_nightfeast')?1.05:1)*((hasContract('m_fearmad')&&(e.named||!['intelligent','beast'].includes(psychOf(e))))?1.06:1)*(hasContract('v_dream')&&(e.realm||'material')==='material'?1.08:1)
   e.x=clamp(e.x+dx/m*step,0,N-1);e.y=clamp(e.y+dy/m*step,0,N-1);e.dir=Math.atan2(dy,dx);return
  }
  let baseNav=(!e.soul&&tick<routeHoldUntil&&typeof routeHoldFields!=='undefined'&&routeHoldFields[er])?routeHoldFields[er]:fieldForRealm(er)
@@ -695,7 +697,7 @@ function walk(e){
  let m=Math.hypot(dx,dy)||1
  let slow=e.slow?slowMult(e):1,gust=e.gust>tick?(e.soul?1-(1-.7)*.7:.7):1
  let corr=typeof corruptionAt==='function'?corruptionAt(i):0
- let step=e.speed*DT*(e.trait==='fury'&&e.hp<e.max*.5?1.5:e.trait==='sprint'&&(tick+e.id*7)%100<20?1.55:1)*(e.dash>tick?2.3:1)*(1+(e.rage||0))*slow*gust*(e.narrow?.7:1)*(e.warlord>tick?1.12:1)*(nowWeather().speed??1)*(e.soul?1.25:1)*(typeof moraleSpeedMult==='function'?moraleSpeedMult(e):1)*(e.rootSlow>tick?.62:1)*(e.guardSlow>tick?.72:1)*(e.charmUntil>tick?.48:1)*(corr>=50?1.08:corr>=25?1.04:1)*(e.realm==='spiritual'&&typeof threatObeliskAt==='function'&&threatObeliskAt(e)?1.1:1)*(w.worldMode==='eclipse'&&(e.realm==='spiritual'||spiritArch(e.arch))?1.12:1)*(hasContract('c_nightfeast')?1.05:1)*((hasContract('m_fearmad')&&(e.named||!['intelligent','beast'].includes(psychOf(e))))?1.06:1)*(hasContract('v_dream')&&(e.realm||'material')==='material'?1.08:1)
+ let step=e.speed*DT*(e.trait==='fury'&&e.hp<e.max*.5?1.5:e.trait==='sprint'&&(tick+e.id*7)%100<20?1.55:1)*(e.dash>tick?2.3:1)*(1+(e.rage||0))*slow*gust*(e.narrow?.7:1)*(e.warlord>tick?1.12:1)*(nowWeather().speed??1)*(typeof moraleSpeedMult==='function'?moraleSpeedMult(e):1)*(e.rootSlow>tick?.62:1)*(e.guardSlow>tick?.72:1)*(e.charmUntil>tick?.48:1)*(corr>=50?1.08:corr>=25?1.04:1)*(e.realm==='spiritual'&&typeof threatObeliskAt==='function'&&threatObeliskAt(e)?1.1:1)*(w.worldMode==='eclipse'&&(e.realm==='spiritual'||spiritArch(e.arch))?1.12:1)*(hasContract('c_nightfeast')?1.05:1)*((hasContract('m_fearmad')&&(e.named||!['intelligent','beast'].includes(psychOf(e))))?1.06:1)*(hasContract('v_dream')&&(e.realm||'material')==='material'?1.08:1)
  if(e.pushed>tick){
   let p=e.back
   if(p){e.x+=(p.x-e.x)*.35;e.y+=(p.y-e.y)*.35}
@@ -709,6 +711,10 @@ function walk(e){
   let x=e.x-o.x,y=e.y-o.y,r=Math.sqrt(x*x+y*y)||.001,f=(.42-r)*.11/r*scatter
   if((!!e.soul)!==(!!o.soul)){let side=e.id<o.id?1:-1;vx+=(-dy/m)*side*.045+x/r*f*.18;vy+=(dx/m)*side*.045+y/r*f*.18}else{vx+=x*f;vy+=y*f}
  })
+ // Bound separation in a dense pack so neighbours cannot reverse movement.
+ let sx=vx-dx/m*step,sy=vy-dy/m*step
+ let push=Math.min(1,step*.65/(Math.hypot(sx,sy)||1))
+ vx=dx/m*step+sx*push;vy=dy/m*step+sy*push
  let x=clamp(e.x+vx,0,N-1),y=clamp(e.y+vy,0,N-1)
  const pass=k=>!wall(k,er)&&!closedGate(k,er)&&(!high(k)||high(i)||k===j)
  if(pass(at({x,y:e.y})))e.x=x
@@ -846,10 +852,12 @@ function step(){
  indexEnemies()
  if(typeof spikeTick==='function')spikeTick()
  for(let e of units){
+ if(e.hp<=0||e.out)continue
  if(w.mods.includes('cleanse')&&tick%60===0)e.slow=e.curse=e.burn=e.frozen=e.fracture=e.poison=e.gust=0
  if(w.mods.includes('regen'))e.hp=Math.min(e.max,e.hp+e.max*.0005)
  if(e.burn>=tick)hit(e,e.dot*DT,e.owner,5,{x:e.x,y:e.y},'fire')
  if(e.poison>=tick)hit(e,e.venom*DT,e.witch,5,{x:e.x,y:e.y},'poison')
+ if(e.hp>0&&fleeing(e)){walk(e);continue}
  if(e.hp>0){if(e.role)escortTick(e);if(e.trait)specialTick(e);if(e.hp>0&&!e.out){tacticsTick(e);walk(e)}}
  }
  for(let e of units)if(e.hp>0&&e.boss&&!e.out)bossTick(e)
@@ -1076,11 +1084,17 @@ function hit(e,n,g,type=attackKinds[g?.k],origin,element,aoe=false,tag){
    if(hasMod('armorAura')&&!magic){
     let aura=false;nearby(e,2.1,q=>{if(q!==e)aura=true});if(aura)armor+=25
    }
-   if(hasMod('adaptive')){
+   if(hasMod('adaptive')&&!e.named&&g?.k!=null){
     let res=e.res??={}
     let gk=g?.k
     n*=1-(res[gk]||0)
-    if(n>e.max*.025)res[gk]=Math.min(.5,(res[gk]||0)+.08)
+    if(n>e.max*.025){
+     if(!res[gk]&&Object.keys(res).length>=2){
+      let weakest=Object.keys(res).sort((a,b)=>res[a]-res[b])[0]
+      delete res[weakest]
+     }
+     res[gk]=Math.min(.5,(res[gk]||0)+.08)
+    }
    }
   }
   if(!magic){let eff=Math.max(0,armor-(e.fracture>tick?e.pen:0))*(g?.k===1?.5:1);if(patronHas('p_pen'))eff*=.85;n*=100/(100+eff)}
@@ -1147,11 +1161,15 @@ function hit(e,n,g,type=attackKinds[g?.k],origin,element,aoe=false,tag){
  let applied=n*guardFactor*moraleDamageTakenMult(e)
   if(tag==='trap'&&patronHas('m_trap'))applied*=1.2
   if(tag==='trap'&&patronHas('m_spirittrap')&&(!origin||structureRealm(origin)==='spiritual'))applied*=1.3
- if(applied<0)applied=0
+ applied=clamp(applied,0,e.hp)
  if(typeof recordEvolutionDamage==='function')recordEvolutionDamage(e,applied,kind,g,type,tag)
  if(g){g.dmgDone=(g.dmgDone||0)+applied;if(e.hp<=applied)g.killsStat=(g.killsStat||0)+1}
  if(e.boss&&tick%15===0)sound('enemies/'+deathFamily(skins[e.arch])+'_hit',.15,.84,'bossHit',200)
  e.hp-=applied
+ if(e.hp>0&&applied>0){
+  if(e.named)beginNamedEscape(e)
+  else woundMorale(e)
+ }
  threshold(e)
  if(e.hp<=0&&e.boss&&e.arch==='lich'&&!e.revived){
   e.revived=true;e.hp=e.max*.10;e.shield=Math.max(e.shield,e.max*.06);e.speed*=1.15
@@ -3428,7 +3446,7 @@ function riftTick(e){
  if(near==null||tick<(e.nextRift||0))return
  if(typeof nemesisEligible==='function'&&nemesisEligible(e)&&e.hp<e.max*.35&&typeof tryCreateNemesisFrom==='function'){
   let rec=tryCreateNemesisFrom(e,'Сбежал через духовный портал')
-  if(rec){e.out=true;e.fled=true;fx.push({kind:'ring',x:e.x,y:e.y,color:'#c9a4ff',r:1.8,total:.5,life:.5});return}
+  if(rec){e.out=true;e.fled=true;S.fled=(S.fled||0)+1;refocusIfFocusRemoved(e);fx.push({kind:'ring',x:e.x,y:e.y,color:'#c9a4ff',r:1.8,total:.5,life:.5});return}
  }
  let nr=otherRealm(e.realm),i=at(e),b=structureAt(i,nr)
  if(b&&(b.k<2||b.k===20)){
@@ -4123,6 +4141,7 @@ function threatsPanel(){
   if(it?.kind==='corr'){let i=+it.ref;let b=structureAt(i,activeRealm());inspect(b?i:i);cam=xy(i);closePanel();return}
   jumpThreatItem(it)
  })
+ action('Именные враги · '+nemesisAlive().length+'/3',nemesisPanel)
  action('Закрыть',closePanel)
 }
 function focusThreatItem(it){
@@ -4673,7 +4692,7 @@ function registerSquadLoss(e){
 }
 function moraleState(e){
  if(!e||e.hp<=0)return 'dead'
- if(e.panicUntil>tick)return 'panic'
+ if(e.escapeAt||e.panicUntil>tick)return 'panic'
  if(e.rageUntil>tick)return 'rage'
  if((e.morale??1)<.5)return 'anxiety'
  return 'confident'
@@ -4682,7 +4701,7 @@ function moraleLabel(st){return {panic:'Паника',rage:'Ярость',anxiet
 function moraleSpeedMult(e){
  if(!e)return 1
  let st=moraleState(e)
- if(st==='panic')return .82
+ if(st==='panic')return 2.2
  if(st==='rage')return 1.28
  if(st==='anxiety')return .92
  return 1
@@ -4692,7 +4711,7 @@ function moraleWallMult(e){
  let m=moraleState(e)==='rage'?1.3:1
  return m
 }
-function moraleDamageTakenMult(e){return moraleState(e)==='panic'?1.15:1}
+function moraleDamageTakenMult(e){return moraleState(e)==='panic'?.7:1}
 function formationFactor(e,base){
  let m=moraleState(e)
  if(m==='anxiety')return 1-(1-base)*.72
@@ -4752,7 +4771,7 @@ function maybePanicOrRage(e,stage){
  if(e.morale>=.28)return false
  if(isMindless(e)||isElitePsych(e)||e.boss||e.named||e.arch==='giant'){e.morale=Math.max(e.morale,.28);return false}
  if(e.arch==='warlord'||e.arch==='necromancer'){e.morale=.35;return false}
- if(e.arch==='flyer')return false
+ if(e.soul)return false
  e.morale=.22
  if(RAGE_ARCHS.includes(e.arch)){
   e.rageUntil=tick+Math.round(100+metaRandom()*50)
@@ -4761,9 +4780,10 @@ function maybePanicOrRage(e,stage){
   return true
  }
  if(panicFraction()>.42){e.morale=.32;e.panicResistUntil=tick+90;return false}
- e.panicUntil=tick+Math.round(40+metaRandom()*45)
- e.panicResistUntil=tick+300
- e.panicFled=false
+ e.panicUntil=tick+Math.round(100+metaRandom()*30)
+ if(e.wounded)e.panicUntil=tick+300
+ e.panicResistUntil=Math.max(tick+300,e.panicUntil+100)
+ e.breachTarget=0
  panicEvents++
  fx.push({kind:'ring',x:e.x,y:e.y,color:'#9fc8ff',r:1.3,total:.45,life:.45})
  if(tick-lastPanicNotice>180){lastPanicNotice=tick;notify('Строй дрогнул · паника и отступление')}
@@ -4772,7 +4792,7 @@ function maybePanicOrRage(e,stage){
 function commanderFallen(e){
  if(!isCommander(e)||e.named||e.boss)return
  applyFear(e.x,e.y,4.4,-.42,{stage:'commander',realm:e.realm})
- if(typeof finishNemesisEncounter!=='function'){}
+
 }
 function moraleStep(){
  if(!fight())return
@@ -4788,22 +4808,30 @@ function moraleStep(){
  for(let e of units){
   if(e.hp<=0||e.out||e.raised)continue
   let s=e.squad??0,info=squadInfo[s]||(squadInfo[s]={max:agg[s]?.alive||1,alive:agg[s]?.alive||1,leaders:0})
-  let deaths=squadDeaths[s]||0
-  let ratio=deaths/Math.max(1,info.max)
+  if(e.panicUntil>tick||e.rageUntil>tick)continue
+  if(e.panicUntil||e.rageUntil){
+   e.morale=e.rageUntil?.52:.48
+   e.panicUntil=e.rageUntil=0
+  }
   let d=.008
-  if(ratio>.3){d-=.26;squadDeaths[s]=0}
+  if((squadDeaths[s]||0)>.3*info.max)d-=.3
   if(agg[s]?.leaders>0||nearbyCommander(e))d+=.035
   if(e.corruptAt>25||(typeof corruptionAt==='function'&&corruptionAt(at(e))>25))d+=.022
   if(nearbyTotem(e))d+=.032
   if(!isMindless(e)&&moraleHolyAt(e))d-=.085
-  if(moraleState(e)==='panic'){d=.006;if(tick>e.panicUntil){e.panicUntil=0;e.morale=Math.max(e.morale,.48)}}
-  else if(moraleState(e)==='rage'){d=.012;if(tick>e.rageUntil){e.rageUntil=0;e.morale=.52}}
-  else {
-   e.morale=clamp((e.morale??1)+d,0,1)
-   maybePanicOrRage(e,'fear')
-  }
-  if(e.burn>tick)d-=.002
+  if(e.burn>tick)d-=.045
+  e.morale=clamp((e.morale??1)+d,0,1)
+  maybePanicOrRage(e,'fear')
  }
+ // All survivors of the same squad experience the same losses.
+ for(let s in agg)if(squadDeaths[s]>.3*squadInfo[s]?.max)squadDeaths[s]=0
+}
+function woundMorale(e){
+ if(e.wounded||e.hp>e.max*.45||e.raised||e.named||e.soul||isMindless(e)||isElitePsych(e))return
+ e.wounded=true
+ // One in five fighters breaks on the wound alone, others need outside pressure.
+ e.morale=Math.max(0,(e.morale??1)-(e.id%5===0?.75:.55))
+ maybePanicOrRage(e,'wound')
 }
 function resetPanicOnStart(e){e.morale=1;e.panicUntil=0;e.rageUntil=0;e.panicResistUntil=0}
 
@@ -5188,7 +5216,7 @@ function nemesisActiveRecords(){return (S.nemeses||[]).filter(n=>n.active&&!n.de
 function nemesisAbilityFor(e){
  let d=e?.dmgByKind||{},best='physical',v=-1
  for(let k of ['fire','cold','lightning','poison','holy','physical'])if((d[k]||0)>v){v=d[k]||0;best=k}
- if(v<=0){if(psychOf(e)==='spirit')best='warding';else if(e.arch==='knight'||e.arch==='shieldman')best='armored';else best='ember'}
+ if(v<=0)return e.nAbility||(psychOf(e)==='spirit'?'warding':['knight','shieldman'].includes(e.arch)?'armored':'ember')
  return {fire:'ember',cold:'frost',lightning:'storm',poison:'plague',holy:'warding',physical:'armored'}[best]||'ember'
 }
 function nemesisWeaknessFor(ability){return {ember:'cold',frost:'fire',storm:'physical',plague:'holy',warding:'poison',armored:'lightning'}[ability]||'cold'}
@@ -5201,6 +5229,21 @@ function nemesisResistFor(ability){
  else if(ability==='warding')r.holy=.35
  else r.physical=.3
  return r
+}
+// Keep the newest defence and one older one. Also sanitises previous saves.
+function learnNemesisResistance(rec,ability){
+ let base=nemesisResistFor(ability),kind=Object.keys(base)[0],old=rec.resist||{}
+ rec.ability=ability
+ rec.weak=nemesisWeaknessFor(ability)
+ rec.resist={[kind]:Math.min(.5,Math.max(base[kind],old[kind]||0))}
+ for(let k of Object.keys(old)){
+  if(k===kind||k===rec.weak||!EVO_DAMAGE_KINDS.includes(k)||!(old[k]>0))continue
+  rec.resist[k]=Math.min(.5,old[k])
+  break
+ }
+}
+function resistanceText(res){
+ return Object.entries(res).map(([k,v])=>EVO_KIND_LABELS[k]+' −'+Math.round(v*100)+'%').join(', ')
 }
 function nemesisEligible(e){
  if(!e||e.boss||e.named||e.raised||e.out)return false
@@ -5238,29 +5281,33 @@ function makeNemesisRecord(e,reason,opts={}){
   returnWave,ability,resist,weak,entourage:nemesisEntourageFor(e.arch||'husk',1+Math.floor((S.wave-1)/8)),side:directionWord(e.x??M,e.y??M),warned:false,warnedThis:false,
   color:ability==='ember'?'#ff9960':ability==='frost'?'#9eeeff':ability==='storm'?'#cbb5ff':ability==='plague'?'#a7e26e':ability==='warding'?'#ffe290':'#ffd0a0',
   trial:!!opts.trial,defeatedAt:null,reward:null}
- if(opts.live){rec.active=true;nemesisNight.converted++;attachNemesisToUnit(e,rec)}else nemesisNight.created++
+ if(opts.live){
+  rec.active=true;nemesisNight.converted++
+  e.max*=2.5;e.hp*=2.5
+  attachNemesisToUnit(e,rec)
+ }else nemesisNight.created++
  S.nemeses.push(rec)
  fx.push({kind:'ring',x:e.x??M,y:e.y??M,color:rec.color,r:3,total:.7,life:.7})
- notify('Именной враг отмечен: '+rec.name+' · '+rec.title+' — вернётся на '+rec.returnWave+'-й ночи')
+ if(!opts.live)notify('Именной враг отмечен: '+rec.name+' · '+rec.title+' — вернётся на '+rec.returnWave+'-й ночи')
  sound('powers/warcry',.3,.9,'named',300)
  return rec
 }
 function attachNemesisToUnit(e,rec){
+ learnNemesisResistance(rec,rec.ability)
+ e.panicUntil=e.rageUntil=0
  e.named=true;e.namedName=rec.name;e.namedTitle=rec.title;e.nemesisId=rec.uid;e.nAbility=rec.ability;e.nResist={...rec.resist};e.nWeak=rec.weak
  e.realm=rec.realm;e.entourage=rec.entourage;e.spawnedAt=e.spawnedAt??tick;e.lastAbility=e.lastAbility??tick+100;e.timeoutAt=e.timeoutAt??tick+480
  e.morale=1;e.shield=Math.max(e.shield||0,e.max*.16);e.armor=Math.max(e.armor||0,12+rec.level*2)
 }
 function tryCreateNemesisFrom(e,reason,opts={}){
  if(!nemesisEligible(e))return null
- if(nemesisAlive().length>=3)return null
- if(!opts.live&&!nemesisEligible(e))return null
  return makeNemesisRecord(e,reason,opts)
 }
 function convertTrialEnemy(e){
  if(!e.trial||e.named||e.boss||S.wave<11||S.wave>=40)return null
  if(tick<e.trialAt)return null
- e.trial=false
  let rec=tryCreateNemesisFrom(e,'Пережил испытание Ночи и был признан Навью',{live:true})
+ e.trial=false
  if(rec){rec.history.push({wave:S.wave,text:'Обращён в именного врага во время боя'});notify(rec.name+' обретает имя и силу')}
  return rec
 }
@@ -5270,23 +5317,28 @@ function spawnNamedEscorts(rec,e){
  for(let i=0;i<count;i++){
   let arch=rec.entourage[i%n]
   let spot={x:clamp(e.x+(i-(count-1)/2)*.55,2,N-3),y:clamp(e.y+((i%2)?.6:-.6),2,N-3)}
-  let hp=Math.max(4,Math.round((w.hp||10)*.6))
+  let hp=Math.max(4,Math.round(namedBaseHealth()*.6))
   units.push({x:spot.x,y:spot.y,id:200000+(minionSeq++),arch,skin:skins[arch]||skins.husk,hp,max:hp,shield:0,armor:armorByArch[arch]??0,armorType:armorByArch[arch]??0,speed:(w.speed||1)*1.04,slow:0,burn:0,curse:0,frozen:0,gust:0,poison:0,venom:0,witch:null,curseAt:0,entryGate:e.entryGate||entries?.[0]||{i:center},returnGate:null,soul:false,retreat:false,flying:arch==='flyer',digUses:0,raiseLeft:arch==='necromancer'?3:0,breachTarget:0,breachReady:0,siegeThink:tick+20,huntAt:tick+80,phaseAt:arch==='wraith'?tick+140:null,lightNext:arch==='lighteater'?tick+140:null,raised:false,role:null,trait:null,mut:null,realm:rec.realm,dir:0,obj:null,panicUntil:0,panicResistUntil:0,rageUntil:0,morale:1,squad:6000+rec.uid,sourceThreat:0,lastHit:null,crossfire:0,spikeSlow:0,slowAt:0})
  }
 }
+function namedBaseHealth(){
+ // Boss and solo nights put the whole budget in one enemy.
+ return w.type==='Boss'||w.scenario?.single?threatBudget(S.wave)*pressure()/800:w.hp
+}
 function spawnNemesisRecord(rec){
  if(!rec||rec.dead||rec.active||rec.returnWave!==S.wave)return null
- if(!worldUnlocked()&&rec.realm==='spiritual')rec.realm='material'
+ if(w.worldMode==='material'||w.worldMode==='spiritual')rec.realm=w.worldMode
+ if(!worldUnlocked())rec.realm='material'
  let a=entries?.find(e=>sides[e.side]===rec.side)||entries?.[Math.floor(metaRandom()*Math.max(1,entries?.length||1))]||null
  if(!a)return null
  let p={x:clamp(xy(a.i).x+(metaRandom()-.5)*1.2,1,N-2),y:clamp(xy(a.i).y+(metaRandom()-.5)*1.2,1,N-2)}
- let level=rec.level||1,hp=Math.max(12,Math.round((w.hp||20)*(2.0+level*.22)*(hasContract('v_namedbounty')?1.12:1)))
+ let level=rec.level||1,hp=Math.max(12,Math.round(namedBaseHealth()*(2.0+level*.22)*(hasContract('v_namedbounty')?1.12:1)))
  let e={x:p.x,y:p.y,id:150000+(minionSeq++),arch:rec.arch,skin:rec.skin,hp,max:hp,shield:hp*.16,armor:armorByArch[rec.arch]??0,armorType:armorByArch[rec.arch]??0,
   speed:(w.speed||1)*1.08,slow:0,burn:0,curse:0,frozen:0,gust:0,poison:0,venom:0,witch:null,curseAt:0,entryGate:a,returnGate:null,soul:false,retreat:false,flying:rec.arch==='flyer',
   digUses:rec.arch==='digger'?2:0,raiseLeft:rec.arch==='necromancer'?3:0,breachTarget:0,breachReady:0,siegeThink:tick+20,huntAt:tick+80,phaseAt:null,lightNext:null,raised:false,role:null,trait:null,mut:null,realm:rec.realm,dir:0,obj:null,
   panicUntil:0,panicResistUntil:0,rageUntil:0,morale:1,squad:6000+rec.uid,sourceThreat:0,lastHit:null,crossfire:0,spikeSlow:0,slowAt:0,spawnedAt:tick,lastAbility:tick+120,timeoutAt:tick+480,
   named:true,namedName:rec.name,namedTitle:rec.title,nemesisId:rec.uid,nAbility:rec.ability,nResist:{...rec.resist},nWeak:rec.weak,entourage:rec.entourage}
- units.push(e);rec.active=true;rec.encounters=(rec.encounters||0)+1;rec.history.push({wave:S.wave,text:'Вернулся на поле боя ('+realmName(rec.realm)+', '+directionWord(e.x,e.y)+')'+(rec.entourage.length?' со свитой: '+rec.entourage.map(a=>names[a]||a).join(', '):'')})
+ units.push(e);registerSquadSpawn(e);rec.active=true;rec.encounters=(rec.encounters||0)+1;rec.history.push({wave:S.wave,text:'Вернулся на поле боя ('+realmName(rec.realm)+', '+directionWord(e.x,e.y)+')'+(rec.entourage.length?' со свитой: '+rec.entourage.map(a=>names[a]||a).join(', '):'')})
  attachNemesisToUnit(e,rec);spawnNamedEscorts(rec,e)
  notify('Именной враг вернулся: '+rec.name+' · '+rec.title+' ('+realmName(rec.realm)+')')
  sound('powers/warcry',.32,.85,'named',280)
@@ -5331,20 +5383,35 @@ function onNamedLeak(e){
  rec.active=false;rec.history.push({wave:S.wave,text:'Прорвался к святилищу и ушёл, забрав часть добычи'})
  if(S.wave<40){rec.warned=false;rec.returnWave=nemesisReturnWaveFor(S.wave+4+Math.floor(metaRandom()*3));notify(rec.name+' прорвался · вернётся на '+rec.returnWave+'-й ночи')}
 }
+function beginNamedEscape(e){
+ if(!e.named||e.escapeAt||e.hp<=0||e.out||e.soul||S.wave>=40)return
+ let rec=S.nemeses.find(n=>n.uid===e.nemesisId)
+ if(!rec||rec.dead||rec.encounters>=2)return
+ if(e.dmgByKind&&!e.firstWoundAt){
+  e.firstWoundAt=tick
+  e.timeoutAt=Math.max(e.timeoutAt,tick+120)
+ }
+ if(e.hp>e.max*.42&&(!e.dmgByKind||tick<e.timeoutAt))return
+ e.escapeReason=e.hp<=e.max*.42?'Отступил после ранения':'Ушёл через разлом'
+ e.escapeAt=tick+30
+ e.breachTarget=0
+ e.shield+=e.max*.25
+ notify(e.namedName+' отступает! До разлома 1,5 с')
+ fx.push({kind:'ring',x:e.x,y:e.y,color:rec.color,r:2,total:.6,life:.6})
+}
 function nemesisRetreat(e,reason){
  if(!e?.named)return
  let rec=(S.nemeses||[]).find(n=>n.uid===e.nemesisId);if(!rec)return
- e.fled=true;e.out=true
- if(rec.dead)return
+ if(rec.dead||e.out)return
+ e.fled=e.out=true
+ S.fled=(S.fled||0)+1
  rec.active=false
- let d=e.dmgByKind||{},dom='physical',dv=0
- for(let k of ['fire','cold','lightning','poison','holy','physical','summon','trap'])if((d[k]||0)>dv){dv=d[k]||0;dom=k}
- let ability=({fire:'ember',cold:'frost',lightning:'storm',poison:'plague',holy:'warding',physical:'armored'})[dom]||rec.ability
- if(dom!=='summon'&&dom!=='trap'&&dom!=='physical'||dom==='physical')rec.ability=ability
- rec.resist[ability==='ember'?'fire':ability==='frost'?'cold':ability==='storm'?'lightning':ability==='plague'?'poison':ability==='warding'?'holy':'physical']=Math.min(.5,(rec.resist[ability==='ember'?'fire':ability==='frost'?'cold':ability==='storm'?'lightning':ability==='plague'?'poison':ability==='warding'?'holy':'physical']||0)+.16)
- rec.weak=nemesisWeaknessFor(rec.ability)
- rec.skin=skins[rec.arch]||rec.skin;rec.encounters=rec.encounters||1
- rec.history.push({wave:S.wave,text:(reason||'Отступил при низком здоровье')+' · основная угроза: '+EVO_KIND_LABELS[dom]+'; выработал сопротивление'})
+ let ability=nemesisAbilityFor(e)
+ learnNemesisResistance(rec,ability)
+ let kind=Object.keys(rec.resist)[0]
+ if(e.dmgByKind?.[kind])rec.resist[kind]=Math.min(.5,rec.resist[kind]+.08)
+ rec.level++
+ rec.history.push({wave:S.wave,text:reason+' · защита: '+resistanceText(rec.resist)})
  if(rec.entourage.length<4&&metaRandom()<.6)rec.entourage.push((['shieldman','knight','warlord','wraith','soulthief'])[Math.floor(metaRandom()*5)])
  if(S.wave<40){rec.returnWave=nemesisReturnWaveFor(S.wave+4+Math.floor(metaRandom()*3));rec.warned=false;rec.history.push({wave:S.wave,text:'Назначено возвращение: '+rec.returnWave+'-я ночь'});notify(rec.name+' отступил · вернётся на '+rec.returnWave+'-й ночи')}
  else rec.dead=true
@@ -5373,7 +5440,6 @@ function finalizeNemesis(e){
  rec.dead=true;rec.active=false;rec.defeatedAt=S.wave
  rec.history.push({wave:S.wave,text:'Погиб в решающем бою: '+realmName(e.realm)+', '+directionWord(e.x,e.y)})
  nemesisReward(rec,e)
- onEliteKilledForIceField?.(e)
 }
 function nemesisStep(){
  if(!fight())return
@@ -5387,19 +5453,16 @@ function nemesisStep(){
   if(e.hp<=0||e.out||!e.named)continue
   let rec=(S.nemeses||[]).find(n=>n.uid===e.nemesisId)
   if(!rec){e.named=false;continue}
-  if(S.wave<40){
-   let rift=false
-   if(rec.arch==='soulthief'&&e.soul)rift=true
-   if(e.hp<e.max*.2||tick>e.timeoutAt||(rec.realm==='spiritual'&&e.hp<e.max*.35&&e.crossRealmAt))nemesisRetreat(e,'Отступил при низком здоровье')
-   else if(tick>=e.lastAbility)nemesisAbilityTick(e,rec)
-  }else nemesisAbilityTick(e,rec)
+  beginNamedEscape(e)
+  if(!e.escapeAt)nemesisAbilityTick(e,rec)
  }
 }
 function initNemesisSpawnFields(e){
  if(!e||e.boss||e.raised)return
  const TRIAL_NIGHTS=[11,17,23,29,35,39]
- if(TRIAL_NIGHTS.includes(S.wave)&&e.id===7&&!w.scenario?.single&&!w.scenario?.bonus&&!BUILDER_ARCHS.includes(e.arch)&&(e.arch==='knight'||e.arch==='shieldman'||e.arch==='wraith'||e.arch==='necromancer'||e.arch==='warlord'||e.arch==='brute')){
-  e.trial=true;e.trialAt=tick+300
+ if(TRIAL_NIGHTS.includes(S.wave)&&!nemesisNight.trial&&!w.scenario?.single&&!w.scenario?.bonus&&!BUILDER_ARCHS.includes(e.arch)&&!e.role&&nemesisAlive().length<3){
+  nemesisNight.trial=true
+  e.trial=true;e.trialAt=tick+80
  }
 }
 function nemesisMinimapPaint(){
@@ -5424,13 +5487,13 @@ function drawNamedOverlay(){
 }
 function nemesisPanel(){
  closePanel();let list=S.nemeses||[]
- let h='<p>Именные враги запоминают, чем вы их били, получают сопротивление и одну слабость, отступают и возвращаются со свитой. Одновременно живо не больше трёх имён.</p>'
+ let h='<p>Именные враги запоминают, чем вы их били, сохраняют до двух сопротивлений (до 50% каждое) и одну слабость (+25% урона), отступают и возвращаются со свитой. При 42% здоровья открывают разлом за 1,5 с. После второго возвращения и на 40-й ночи сражаются до конца. Одновременно живо не больше трёх имён.</p>'
  if(!list.length)h+='<p><small>Пока ни один противник не получил имени. Особые враги, пережившие испытание или сбежавшие с душой, могут стать именными.</small></p>'
  for(let n of list.slice().reverse()){
   let ab=NEMESIS_ABILITIES[n.ability]||NEMESIS_ABILITIES.armored
   h+='<div class="nemCard'+(n.dead?' dead':'')+'"><h3>'+n.name+' · '+n.title+' <small>'+(n.dead?'побеждён':'жив')+'</small></h3>'
   h+='<p><small>Архетип: '+(names[n.arch]||n.arch)+' · уровень '+n.level+' · мир: '+realmName(n.realm)+(n.dead?'':' · возвращение: '+(n.active?'сейчас на поле':n.returnWave+'-я ночь ('+Math.max(0,n.returnWave-S.wave)+' ноч.)'))+'</small></p>'
-  h+='<p><b>'+ab.name+'</b><br><small>'+ab.desc+' · сопротивление: '+Object.entries(n.resist).map(([k,v])=>EVO_KIND_LABELS[k]||k).join(', ')+' · слабость: '+EVO_KIND_LABELS[n.weak]+'</small></p>'
+  h+='<p><b>'+ab.name+'</b><br><small>'+ab.desc+' · сопротивление: '+resistanceText(n.resist)+' · слабость: '+EVO_KIND_LABELS[n.weak]+'</small></p>'
   h+='<p><small>Свита: '+n.entourage.map(a=>names[a]||a).join(', ')+' · направление: '+n.side+'</small></p>'
   h+='<details><summary style="cursor:pointer;color:#d5b581">История встреч</summary>'+n.history.map(x=>'<p><small>Ночь '+x.wave+': '+x.text+'</small></p>').join('')+'</details>'
   if(n.reward)h+='<p><small>Награда: '+n.reward+'</small></p>'
@@ -5446,7 +5509,7 @@ function nemesisForecastHTML(){
   let active=n.active||n.returnWave===S.wave
   if(active||n.returnWave-S.wave<=2){
    let ab=NEMESIS_ABILITIES[n.ability]||{}
-   out+='<p style="color:'+n.color+'"><b>'+n.name+' · '+n.title+'</b> <small>'+realmName(n.realm)+' · '+(active?'на этой ночи':n.returnWave+'-я ночь, через '+Math.max(0,n.returnWave-S.wave)+' ноч.')+'</small><br><small>'+ab.name+': '+ab.desc+' · слабость: '+EVO_KIND_LABELS[n.weak]+' · свита: '+n.entourage.map(a=>names[a]||a).join(', ')+'</small></p>'
+   out+='<p style="color:'+n.color+'"><b>'+n.name+' · '+n.title+'</b> <small>'+realmName(n.realm)+' · '+(active?'на этой ночи':n.returnWave+'-я ночь, через '+Math.max(0,n.returnWave-S.wave)+' ноч.')+'</small><br><small>'+ab.name+': '+ab.desc+' · '+resistanceText(n.resist)+' · слабость: '+EVO_KIND_LABELS[n.weak]+' · свита: '+n.entourage.map(a=>names[a]||a).join(', ')+'</small></p>'
    if(n.history?.length)out+='<p><small>'+n.history.slice(-2).map(x=>'Ночь '+x.wave+': '+x.text).join('<br>')+'</small></p>'
   }
  }
@@ -5806,9 +5869,10 @@ function enemyInfo(e){
  }
  if(e.named){
   let ab=NEMESIS_ABILITIES[e.nAbility]||{}
-  effects.push('<b style="color:#ffd894">'+e.namedName+' · '+e.namedTitle+'</b><br><small>'+(ab.name||e.nAbility||'')+(ab.desc?': '+ab.desc:'')+' · слабость: '+(EVO_KIND_LABELS[e.nWeak]||'—')+'</small>')
+  effects.push('<b style="color:#ffd894">'+e.namedName+' · '+e.namedTitle+'</b><br><small>'+(ab.name||e.nAbility||'')+(ab.desc?': '+ab.desc:'')+' · '+resistanceText(e.nResist)+' · слабость (+25%): '+(EVO_KIND_LABELS[e.nWeak]||'—')+'</small>')
  }
- if(e.panicUntil>tick)effects.push('<span style="color:#a6d2ff">Паника · бегство '+((e.panicUntil-tick)/20).toFixed(1)+' с · +15% получаемого урона</span>')
+ if(e.escapeAt)effects.push('<b style="color:#a6d2ff">Отступает · до разлома '+((e.escapeAt-tick)/20).toFixed(1)+' с · −30% урона</b>')
+ else if(e.panicUntil>tick)effects.push('<span style="color:#a6d2ff">Паника · бегство '+((e.panicUntil-tick)/20).toFixed(1)+' с · −30% получаемого урона</span>')
  else if(e.rageUntil>tick)effects.push('<span style="color:#ff9666">Ярость · +28% скорости, +30% урона по стенам</span>')
  else if((e.morale??1)<.5)effects.push('<span style="color:#e6cc78">Тревога · −8% скорости и слабее строй</span>')
  else if(e.morale!=null)effects.push('Мораль: уверенность')
@@ -6158,6 +6222,73 @@ function paintWeather(){
  c.restore()
 }
 
+// Observable campaign autopilot. It uses the same ordinary game simulation,
+// advancing four ticks per frame while preparing the next night automatically.
+let autoCampaignTimer=null,autoCampaignRows=[],autoCampaignNextAt=0
+function autoCampaignMenu(){
+ closePanel();show('Автопрохождение · обычная','<p>Начнётся новая кампания на обычной сложности. Автотактика строит лабиринт, улучшает башни, выбирает усиления и применяет богов. Ночь идёт в 4 раза быстрее.</p>')
+ action('Начать автопрохождение',startAutoCampaign)
+ action('Назад',menu)
+}
+function autoCampaignEquip(){
+ for(let b of board())if(b.g?.items?.length)returnItems(b.g)
+ let weight={dmg:1.1,speed:1,range:7,crit:3,gold:.12}
+ let score=it=>Object.keys(weight).reduce((s,k)=>s+(it.stats?.[k]||0)*weight[k],0)
+ let items=(S.inv||[]).slice().sort((a,b)=>score(b)-score(a)),gs=board().filter(b=>b.g).map(b=>b.g).sort((a,b)=>strength(b)-strength(a)),slots=[]
+ for(let g of gs)for(let i=0;i<ITEM_SLOTS;i++)slots.push(g)
+ let used=items.splice(0,slots.length);S.inv=items
+ used.forEach((it,i)=>{slots[i].items??=[];slots[i].items.push(it)})
+}
+function autoCampaignMeta(){
+ ensureMetaState()
+ if(S.offers){let pref=['c_darkpower','c_towerblood','p_thunder','p_chainlord','m_winterlord','m_coldsnap','m_icefield','m_iceburst','p_skystorm','c_spiritfade','s_oak','s_holyclean'],ids=S.offers.ids.filter(x=>pref.includes(x)&&(x!=='c_towerblood'||S.lives>6)).sort((a,b)=>pref.indexOf(a)-pref.indexOf(b));if(ids.length)acceptContract(ids[0]);else declineContracts()}
+ let order=['p_haste','p_pen','p_crit','p_chain','p_multi','p_cross','p_wet','p_storm','s_wall','s_repair','s_limits','s_platform','v_essence','v_shepherd_lessons','m_slow','m_cold']
+ for(let i=0;i<12;i++){let id=order.find(x=>!patronHas(x)&&PATRON_BY_ID[x].req.every(r=>patronHas(r)));if(!id)break;let n=PATRON_BY_ID[id];if(!patronCanBuy(n))break;S.patron.push(id);S.patronSpent+=n.cost}
+}
+function autoCampaignPrepare(){
+ autoCampaignMeta()
+ if(S.gifts?.length){S.loot.push(S.gifts.shift()*5);}
+ for(let r of [3,5,7,9,11])for(let x=-r;x<=r;x++)for(let y=-r;y<=r;y++)if(Math.max(Math.abs(x),Math.abs(y))===r&&!(x===(r%4===3?r:-r)&&y===0)){let i=cell(M+x,M+y);if(!S.board[i]&&S.gold>=1&&count(0)<walls()){put(i,0);S.gold--}}
+ for(let g of board().filter(b=>b.g).map(b=>b.g))if(g.rank<[0,1,2,3].filter(x=>[1,2,11,21][x]<=S.wave).length-1&&S.gold>=[55,105,185][g.rank]){S.gold-=[55,105,185][g.rank];g.rank++;g.path=1}
+ let types=[0,0,2,4,3,6,5,4,1,4,2,1,2,3,4,2,4,5,3,6,1,2,4,3,2,1]
+ for(let j=count(2);j<pads();j++){let k=types[j%types.length];if(S.gold<guards[k][1]+8)break;let coords=Array.from({length:L},(_,i)=>i).filter(i=>!S.board[i]&&dist(xy(i),xy(center))>=2).sort((a,b)=>dist(xy(a),xy(center))-dist(xy(b),xy(center)));if(!coords.length)break;put(coords[0],2).g=guard(k);S.gold-=guards[k][1]+8}
+ for(let b of board())if(b.g&&b.g.art==null&&S.loot.length)b.g.art=S.loot.shift()
+ autoCampaignEquip()
+ if(worldUnlocked()){
+  for(let t of (threats||[]).filter(t=>t.hp>0&&t.persist))if(S.altarPower>0&&day())altarCleanse(t)
+  let list=board().filter(b=>!b.both&&existsInRealm(b,'material')&&((b.g&&b.k===2)||b.k<2||b.k===20||b.k===5||b.k===22)).sort((a,b)=>(a.g?0:1)-(b.g?0:1)||consecrateCost(a)-consecrateCost(b))
+  for(let b of list){let c=consecrateCost(b);if(c<=Math.max(0,S.gold-14))blessStructure(b,c)}
+  board().forEach((b,i)=>{if(b.g)b.g.priority=i%3===0?8:0});refreshNav();lightMapDirty=true
+ }
+ field=flow();start();speed=4
+}
+function autoCampaignGods(){
+ if(!fight()||tick%20)return
+ if(!spent.has(0)){let best=null,score=0;for(let u of units){if(u.hp<=0||u.out)continue;let s=0,n=0;for(let o of units)if(o.hp>0&&!o.out&&dist(o,u)<=5.5){s+=o.boss?o.max*.08:o.max*.55;n++}if((n>=3||(w.type==='Boss'&&n>=1))&&s>score){score=s;best=u}}if(best){ritual=0;invoke(at(best))}}
+ if(!spent.has(1)&&tick%40===0){let best=null,score=0;for(let u of units){if(u.hp<=0||u.out)continue;let s=0;for(let o of units)if(o.hp>0&&!o.out&&dist(o,u)<=6.5)s+=o.boss?.2:1;if(s>score){score=s;best=u}}if(best&&score>=3){ritual=1;invoke(at(best))}}
+ if(w.type==='Boss'&&!spent.has(2)&&tick%60===0&&tick>100){let b=units.find(e=>e.boss&&e.hp>0&&!e.out);if(b){ritual=2;invoke(at(b))}}
+}
+function autoCampaignFrame(){
+ if(!autoCampaignTimer)return
+ if(day()&&S.lastNight&&autoCampaignRows.at(-1)?.wave!==S.lastNight.wave){
+  autoCampaignRows.push(S.lastNight);autoCampaignNextAt=Date.now()+1400
+  show('Автопрохождение · ночь '+S.lastNight.wave,'<p>Обычная сложность · лабиринт · тактика ×4</p><p>Убито '+S.lastNight.kills+' · прорывов '+S.lastNight.leaks+' · жизней '+S.lives+'</p><p>Следующая ночь начнётся автоматически.</p>')
+ }
+ if(day()&&Date.now()<autoCampaignNextAt){update();return}
+ if(day())autoCampaignPrepare()
+ for(let i=0;i<4&&fight();i++){if(!getFocusTarget()){let b=units.find(e=>e.boss&&e.hp>0&&!e.out);if(b)setFocusTarget('unit',b)}step();autoCampaignGods();fx=[]}
+ if(day()||S.phase==='over'||S.phase==='win'){
+  if(S.phase==='win'||S.phase==='over')show(S.phase==='win'?'Автопрохождение · победа':'Автопрохождение · поражение','<p>Кампания завершена. Ночь '+S.wave+' · жизней '+S.lives+'</p><p>Ноч пройдено: '+autoCampaignRows.length+'</p>')
+  if(S.phase==='win'||S.phase==='over'){clearInterval(autoCampaignTimer);autoCampaignTimer=null;speed=1;action(S.phase==='win'?'Кампания пройдена':'Кампания проиграна',()=>{})}
+  else action('Продолжить',closePanel)
+ }
+ update()
+}
+function startAutoCampaign(){
+ if(autoCampaignTimer)clearInterval(autoCampaignTimer)
+ reset(false);S.difficulty=1;S.pressure=0;units=[];fx=[];autoCampaignRows=[];autoCampaignNextAt=0;forecast();closePanel();enabled=true;unlock();autoCampaignTimer=setInterval(autoCampaignFrame,50);audioTick();notify('Автотактика запущена · ×4 · звук включён');update()
+}
+
 const icons={
  hill:'M2 14L12 9L22 14L12 20ZM2 14V18L12 23L22 18V14M12 12V1M7 6L12 1L17 6',
  sun:'M12 1V4M12 20V23M1 12H4M20 12H23M4 4L6 6M18 18L20 20M4 20L6 18M18 6L20 4M18 12A6 6 0 1 1 6 12A6 6 0 1 1 18 12',
@@ -6254,6 +6385,13 @@ function restore(){
  s.inv??=[];s.itemSeq??=0;s.soulsSaved??=0;s.soulsLost??=0;s.soulsStolen??=0;s.lastNight??=null
  s.spiritBoard??={}
  S=s;ensureMetaState()
+ for(let rec of S.nemeses){
+  learnNemesisResistance(rec,rec.ability)
+  if(!rec.dead){
+   rec.active=false
+   rec.returnWave=clamp(rec.returnWave||S.wave,S.wave,40)
+  }
+ }
  for(let b of [...Object.values(S.board),...Object.values(S.spiritBoard)]){
   if(b.k===20){b.open??=false;b.toggles??=0;b.switchAt??=0}
   if(b.k===21)b.both=true
@@ -6589,6 +6727,7 @@ function chooseTowerForItem(idx){
 }
 function menu(){
  closePanel();show('НАВЬ · Сорок ночей','<p>Проведите орду длинным путём к капищу. Если пути нет, враги пробьют стену. Постаменты проходимы.</p><p>Днём тяните стены по сетке. Нажмите на постамент для найма или улучшения. Ночью клавиши 1–3 выбирают силу бога. Призовите двух разных богов за ночь, указав область на карте.</p><small>WASD / перетаскивание — обзор<br>Q, E — поворот · R — центр · G — путь<br>B — башни · V — высота<br>1–7 — стройка и снос · 8 — насыпь · Esc / ПКМ — отмена<br>Пробел — ночь / пауза · T — скорость<br>Сохранение перед каждой ночью</small>')
+ if(day())action('Симулировать прохождение · ×4',autoCampaignMenu)
  if(day()&&S.gifts?.length)action('Дар предков',gifts)
  action('Инвентарь · '+(S.inv?.length||0),()=>inventoryMenu())
  if(S.lastNight)action('Сводка прошлой ночи',()=>{let n=S.lastNight;show('Ночь '+n.wave+' · итоги','<p>Убито врагов: '+n.kills+'<br>Прорвалось к капищу: '+n.leaks+'<br>Потеряно здоровья: '+n.livesLost+'<br>Душ унесено: '+(n.soulsLost||0)+' · возвращено: '+(n.soulsSaved||0)+'</p>')})
@@ -6598,6 +6737,11 @@ function menu(){
  action('Графика и музыка',()=>{
  show('Dungeon Conflux · Flare','<p>Адаптированы атласы, звуки и музыка Flare · CC BY-SA 3.0. В бою звучат Subterranean Defense и The Deep Ritual.</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px"></pre>')
  pop.querySelector('pre').textContent=pack.credits;position()
+ })
+ action('Музыка · '+(volumes.music?'вкл':'выкл'),()=>{
+  volumes.music=volumes.music?0:42
+  try{localStorage.setItem('dc-volume',JSON.stringify(volumes))}catch{}
+  audioTick();menu()
  })
  action('Голосовые подсказки · '+(voice?'вкл':'выкл'),()=>{voice=!voice;if(!voice)silence();menu()})
  action('Начать заново',()=>{show('Сбросить оборону?','Дневное сохранение будет заменено.');action('Новая игра',()=>reset(false))})
@@ -6673,7 +6817,7 @@ canvas.onpointerup=e=>{
   if(d.move)return
   if(d.build&&typeof summonPick!=='undefined'&&summonPick>=0){placeSummon(hover);return}
   if(d.build&&ritual>=0){invoke(hover);return}
-  if(d.build){let s=structureAt(hover,activeRealm());if(preview.length===1&&s&&tool===2&&s.k===2)inspect(hover);else build(preview);return}
+  if(d.build){let s=structureAt(hover,activeRealm());if(preview.length===1&&s&&((tool===2&&s.k===2)||(typeof isTower==='function'&&isTower()&&s.k>=2)))inspect(hover);else build(preview);return}
   let i=hover
   if(typeof pickThreatScreen==='function'&&moving<0){
    let th=pickThreatScreen(e.clientX,e.clientY)
@@ -6738,8 +6882,7 @@ function frame(now){
  }
  if(keys.size)pan((keys.has('KeyD')-keys.has('KeyA'))*dt*510,(keys.has('KeyS')-keys.has('KeyW'))*dt*510)
  if(!paused){
- acc+=dt*speed
- while(acc>=DT){step();acc-=DT}
+ if(!autoCampaignTimer){acc+=dt*speed;while(acc>=DT){step();acc-=DT}}
  physics(dt*Math.sqrt(speed))
  fx=fx.filter(f=>(f.life-=dt*(f.kind==='death'?speed:1))>0)
  }
